@@ -74,6 +74,13 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val _reportSelectedBookId = MutableStateFlow<Int?>(null)
     val reportSelectedBookId: StateFlow<Int?> = _reportSelectedBookId.asStateFlow()
 
+    // Optional Combined Report (NEVER active by default — only when user explicitly selects businesses)
+    private val _isCombinedReportActive = MutableStateFlow(false)
+    val isCombinedReportActive: StateFlow<Boolean> = _isCombinedReportActive.asStateFlow()
+
+    private val _reportSelectedBusinessIds = MutableStateFlow<Set<Int>>(emptySet())
+    val reportSelectedBusinessIds: StateFlow<Set<Int>> = _reportSelectedBusinessIds.asStateFlow()
+
     // Sync state
     private val _syncStatus = MutableStateFlow("Offline Mode - Ready to Sync")
     val syncStatus: StateFlow<String> = _syncStatus.asStateFlow()
@@ -703,14 +710,21 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             while (isActive) {
                 kotlinx.coroutines.delay(15000L)
-                if (checkIsOnline() && syncManager.isUserSignedIn() && syncManager.isRealCloudAccount() && !_isSyncing.value) {
+                if (checkIsOnline() && syncManager.isUserSignedIn() && syncManager.isRealCloudAccount() && !_isSyncing.value && !pendingCloudSync) {
+                    _isSyncing.value = true
                     try {
                         val msg = syncManager.syncWithCloud(database.ledgerDao())
-                        if (checkIsOnline()) {
+                        if (checkIsOnline() && !pendingCloudSync) {
                             _syncStatus.value = msg
                         }
                     } catch (e: Exception) {
                         Log.e("LedgerViewModel", "Background sync error", e)
+                    } finally {
+                        _isSyncing.value = false
+                        if (pendingCloudSync) {
+                            pendingCloudSync = false
+                            triggerCloudSync()
+                        }
                     }
                 }
             }
@@ -845,6 +859,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateBusiness(business: Business) {
         viewModelScope.launch {
+            syncManager.removeBusinessFromTombstones(business.name)
             syncManager.markLocalDbModified()
             val updated = business.copy(isSynced = false)
             repository.updateBusiness(updated)
@@ -900,6 +915,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         } else if (screen == Screen.REPORTS) {
             _reportSelectedBusinessId.value = null
             _reportSelectedBookId.value = null
+            _isCombinedReportActive.value = false
+            _reportSelectedBusinessIds.value = emptySet()
         }
         _currentScreen.value = screen
     }
@@ -907,6 +924,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     fun openReportsHome() {
         _reportSelectedBusinessId.value = null
         _reportSelectedBookId.value = null
+        _isCombinedReportActive.value = false
+        _reportSelectedBusinessIds.value = emptySet()
         _currentScreen.value = Screen.REPORTS
     }
 
@@ -914,6 +933,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         selectBusiness(business)
         _reportSelectedBusinessId.value = business.id
         _reportSelectedBookId.value = null
+        _isCombinedReportActive.value = false
+        _reportSelectedBusinessIds.value = emptySet()
         _currentScreen.value = Screen.REPORTS
     }
 
@@ -921,11 +942,39 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         selectBook(book)
         _reportSelectedBusinessId.value = book.businessId
         _reportSelectedBookId.value = book.id
+        _isCombinedReportActive.value = false
+        _reportSelectedBusinessIds.value = emptySet()
         _currentScreen.value = Screen.REPORTS
     }
 
     fun selectReportBook(bookId: Int?) {
         _reportSelectedBookId.value = bookId
+    }
+
+    fun openCombinedReport(businessIds: Set<Int>) {
+        _reportSelectedBusinessId.value = null
+        _reportSelectedBookId.value = null
+        _reportSelectedBusinessIds.value = businessIds
+        _isCombinedReportActive.value = businessIds.isNotEmpty()
+        _currentScreen.value = Screen.REPORTS
+    }
+
+    fun exitCombinedReport() {
+        _isCombinedReportActive.value = false
+        _reportSelectedBusinessIds.value = emptySet()
+    }
+
+    fun setReportBusinessSelection(businessIds: Set<Int>) {
+        _reportSelectedBusinessIds.value = businessIds
+    }
+
+    fun toggleReportBusinessSelection(businessId: Int) {
+        val current = _reportSelectedBusinessIds.value
+        _reportSelectedBusinessIds.value = if (businessId in current) {
+            current - businessId
+        } else {
+            current + businessId
+        }
     }
 
     fun openBusinessesHome() {
@@ -976,6 +1025,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateBook(book: Book) {
         viewModelScope.launch {
+            syncManager.removeBookFromTombstones(book.businessId, book.name)
             syncManager.markLocalDbModified()
             val updated = book.copy(isSynced = false)
             repository.updateBook(updated)
@@ -1493,6 +1543,10 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             val (summary, oldDetails, newDetails) = buildEditAuditInfo(oldTx, transaction)
+            if (oldTx.timestamp != transaction.timestamp) {
+                syncManager.recordDeletedTransaction(oldTx.timestamp)
+            }
+            syncManager.removeTransactionFromTombstones(transaction.timestamp)
             syncManager.markLocalDbModified()
             repository.updateTransaction(transaction.copy(isSynced = false))
             recordAuditLogForTransaction(

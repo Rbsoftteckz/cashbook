@@ -48,7 +48,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.TrendingDown
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.outlined.*
+import kotlin.math.roundToInt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -824,6 +827,8 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
     val manageSelectedBusinessId by viewModel.manageSelectedBusinessId.collectAsStateWithLifecycle()
     val reportSelectedBusinessId by viewModel.reportSelectedBusinessId.collectAsStateWithLifecycle()
     val reportSelectedBookId by viewModel.reportSelectedBookId.collectAsStateWithLifecycle()
+    val isCombinedReportActive by viewModel.isCombinedReportActive.collectAsStateWithLifecycle()
+    val reportSelectedBusinessIds by viewModel.reportSelectedBusinessIds.collectAsStateWithLifecycle()
     val activeBook by viewModel.activeBook.collectAsStateWithLifecycle()
     val books by viewModel.books.collectAsStateWithLifecycle()
     val allBooks by viewModel.allBooks.collectAsStateWithLifecycle()
@@ -901,6 +906,8 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
             businessToDelete = null
         } else if (bookToDelete != null) {
             bookToDelete = null
+        } else if (currentScreen == Screen.REPORTS && isCombinedReportActive && isUserSignedIn && businesses.isNotEmpty()) {
+            viewModel.exitCombinedReport()
         } else if (currentScreen == Screen.REPORTS && reportSelectedBookId != null && isUserSignedIn && businesses.isNotEmpty()) {
             viewModel.selectReportBook(null)
         } else if (currentScreen == Screen.REPORTS && reportSelectedBusinessId != null && isUserSignedIn && businesses.isNotEmpty()) {
@@ -1461,6 +1468,16 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                         contentDescription = "Back to All Businesses"
                                     )
                                 }
+                            } else if (currentScreen == Screen.REPORTS && isCombinedReportActive) {
+                                IconButton(
+                                    onClick = { viewModel.exitCombinedReport() },
+                                    modifier = Modifier.testTag("reports_back_from_combined_btn")
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back to Separate Businesses"
+                                    )
+                                }
                             } else if (currentScreen == Screen.REPORTS && inspectedReportBook != null) {
                                 IconButton(
                                     onClick = { viewModel.selectReportBook(null) },
@@ -1625,6 +1642,25 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                         )
                                         Text(
                                             text = "Business & Book Reports",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                } else if (currentScreen == Screen.REPORTS && isCombinedReportActive) {
+                                    val selectableBizCount = businesses.count { !viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) }
+                                    val chosenBizCount = businesses.count { it.id in reportSelectedBusinessIds && !viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) }
+                                    Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                                        Text(
+                                            text = "Combined Report",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$chosenBizCount of $selectableBizCount Businesses",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.SemiBold,
@@ -2412,13 +2448,65 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
     }
 
     if (isHomeBusinessesListVisible) {
-        // LEVEL 1 (Home / Opening): Show ALL Businesses cleanly so user chooses which business to open
+        // LEVEL 1 (Home / Opening): Strictly SEPARATE Businesses by default.
+        // User may optionally enter Combine Mode to select businesses and view combined Profit/Loss & Remaining.
         var homeBizQuery by remember { mutableStateOf("") }
+        var isHomeCombineMode by remember { mutableStateOf(false) }
+        var homeCombinedBizIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+        var homeCombineDatePreset by remember { mutableStateOf("ALL") } // "ALL", "TODAY", "MONTH"
+
+        BackHandler(enabled = isHomeCombineMode) {
+            isHomeCombineMode = false
+            homeCombinedBizIds = emptySet()
+        }
+
+        val selectableHomeBusinesses = remember(businesses, allTeamMembers) {
+            businesses.filter { !viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) }
+        }
+        val selectableHomeBizIds = remember(selectableHomeBusinesses) {
+            selectableHomeBusinesses.map { it.id }.toSet()
+        }
+        val effectiveCombinedIds = remember(homeCombinedBizIds, selectableHomeBizIds) {
+            homeCombinedBizIds.intersect(selectableHomeBizIds)
+        }
         val filteredHomeBusinesses = remember(businesses, homeBizQuery) {
             if (homeBizQuery.isBlank()) businesses
             else businesses.filter { it.name.contains(homeBizQuery, ignoreCase = true) }
         }
         val remindOrange = Color(0xFFEA580C)
+
+        val homeCombineMetrics = remember(
+            isHomeCombineMode,
+            effectiveCombinedIds,
+            allBooks,
+            allTransactions,
+            homeCombineDatePreset
+        ) {
+            if (!isHomeCombineMode || effectiveCombinedIds.isEmpty()) {
+                null
+            } else {
+                val chosenBookIds = allBooks.filter { it.businessId in effectiveCombinedIds }.map { it.id }.toSet()
+                val allTimeTxs = allTransactions.filter { it.bookId in chosenBookIds }
+                val periodTxs = if (homeCombineDatePreset == "ALL") {
+                    allTimeTxs
+                } else {
+                    allTimeTxs.filter { isTransactionInDateRange(it.timestamp, homeCombineDatePreset, null, null) }
+                }
+                val totalIn = periodTxs.filter { it.type == "IN" }.sumOf { it.amount }
+                val totalOut = periodTxs.filter { it.type == "OUT" }.sumOf { it.amount }
+                val net = totalIn - totalOut
+                val cashNet = periodTxs.filter { it.paymentMethod.equals("Cash", ignoreCase = true) }
+                    .sumOf { if (it.type == "IN") it.amount else -it.amount }
+                val bankOnlineNet = periodTxs.filter { !it.paymentMethod.equals("Cash", ignoreCase = true) }
+                    .sumOf { if (it.type == "IN") it.amount else -it.amount }
+                val allTimeIn = allTimeTxs.filter { it.type == "IN" }.sumOf { it.amount }
+                val allTimeOut = allTimeTxs.filter { it.type == "OUT" }.sumOf { it.amount }
+                val allTimeRemaining = allTimeIn - allTimeOut
+                val inCount = periodTxs.count { it.type == "IN" }
+                val outCount = periodTxs.count { it.type == "OUT" }
+                listOf(totalIn, totalOut, net, cashNet, bankOnlineNet, allTimeRemaining, inCount.toDouble(), outCount.toDouble())
+            }
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
@@ -2436,33 +2524,399 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                text = "Your Businesses (${businesses.size})",
+                                text = if (isHomeCombineMode) {
+                                    "Select Businesses (${effectiveCombinedIds.size})"
+                                } else {
+                                    "Your Businesses (${businesses.size})"
+                                },
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Tap a business to view its books",
+                                text = if (isHomeCombineMode) {
+                                    "Pick businesses to view combined Profit/Loss"
+                                } else {
+                                    "Tap a business to view its books"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        FilledTonalButton(
-                            onClick = { showHomeAddBusinessDialog = true },
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = GreenIn.copy(alpha = 0.14f),
-                                contentColor = GreenIn
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .testTag("home_add_business_btn")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("New Business", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        if (isHomeCombineMode) {
+                            FilledTonalButton(
+                                onClick = {
+                                    isHomeCombineMode = false
+                                    homeCombinedBizIds = emptySet()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_combine_done_btn")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Done", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            }
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (selectableHomeBusinesses.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            isHomeCombineMode = true
+                                            homeCombinedBizIds = emptySet()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 40.dp)
+                                            .testTag("home_combine_btn")
+                                    ) {
+                                        Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Combine", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                                FilledTonalButton(
+                                    onClick = { showHomeAddBusinessDialog = true },
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = GreenIn.copy(alpha = 0.14f),
+                                        contentColor = GreenIn
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 40.dp)
+                                        .testTag("home_add_business_btn")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("New", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Optional Combine Selection Controls + Combined Profit/Loss Card (hidden by default)
+                item {
+                    AnimatedVisibility(
+                        visible = isHomeCombineMode,
+                        enter = fadeIn(spring()) + expandVertically(spring()),
+                        exit = fadeOut(spring()) + shrinkVertically(spring())
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Quick selection & date bar
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                item {
+                                    val allSelected = selectableHomeBizIds.isNotEmpty() && effectiveCombinedIds.size == selectableHomeBizIds.size
+                                    FilterChip(
+                                        selected = allSelected,
+                                        onClick = {
+                                            homeCombinedBizIds = if (allSelected) emptySet() else selectableHomeBizIds
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (allSelected) Icons.Default.DoneAll else Icons.Default.SelectAll,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                if (allSelected) "All Selected (${selectableHomeBizIds.size})" else "Select All (${selectableHomeBizIds.size})",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("home_select_all_biz_btn")
+                                    )
+                                }
+                                if (effectiveCombinedIds.isNotEmpty()) {
+                                    item {
+                                        AssistChip(
+                                            onClick = { homeCombinedBizIds = emptySet() },
+                                            label = { Text("Clear", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                            leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                            modifier = Modifier.testTag("home_clear_biz_btn")
+                                        )
+                                    }
+                                }
+                                item {
+                                    VerticalDivider(
+                                        modifier = Modifier.height(22.dp).padding(horizontal = 2.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant
+                                    )
+                                }
+                                listOf("ALL" to "All Time", "TODAY" to "Today", "MONTH" to "Month").forEach { (key, label) ->
+                                    item {
+                                        FilterChip(
+                                            selected = homeCombineDatePreset == key,
+                                            onClick = { homeCombineDatePreset = key },
+                                            label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                            modifier = Modifier.testTag("home_combine_date_${key.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (homeCombineMetrics == null) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.TouchApp, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                                        Text(
+                                            text = "Tap businesses below or tap Select All to see combined Profit/Loss & Remaining Amount.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            } else {
+                                val totalIn = homeCombineMetrics[0]
+                                val totalOut = homeCombineMetrics[1]
+                                val netBalance = homeCombineMetrics[2]
+                                val cashNet = homeCombineMetrics[3]
+                                val bankOnlineNet = homeCombineMetrics[4]
+                                val allTimeRemaining = homeCombineMetrics[5]
+                                val inCount = homeCombineMetrics[6].toInt()
+                                val outCount = homeCombineMetrics[7].toInt()
+
+                                val isProfit = netBalance > 0.0
+                                val isLoss = netBalance < 0.0
+                                val statusColor = when {
+                                    isProfit -> GreenIn
+                                    isLoss -> RedOut
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                                val marginPct = if (totalIn > 0.0) ((kotlin.math.abs(netBalance) / totalIn) * 100.0).roundToInt() else 0
+                                val statusLabel = when {
+                                    isProfit && totalIn > 0.0 -> "PROFIT (+$marginPct%)"
+                                    isProfit -> "PROFIT"
+                                    isLoss && totalIn > 0.0 -> "LOSS (-$marginPct%)"
+                                    isLoss -> "LOSS"
+                                    else -> "BALANCED"
+                                }
+                                val periodLabel = when (homeCombineDatePreset) {
+                                    "TODAY" -> "Today"
+                                    "MONTH" -> "This Month"
+                                    else -> "All Time"
+                                }
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("home_combined_summary_card"),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(1.2.dp, statusColor.copy(alpha = 0.38f)),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                            ) {
+                                                Text(
+                                                    text = "${effectiveCombinedIds.size} of ${selectableHomeBusinesses.size} Businesses • $periodLabel",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(20.dp),
+                                                color = statusColor.copy(alpha = 0.14f)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = when {
+                                                            isProfit -> Icons.AutoMirrored.Filled.TrendingUp
+                                                            isLoss -> Icons.AutoMirrored.Filled.TrendingDown
+                                                            else -> Icons.Default.CheckCircle
+                                                        },
+                                                        contentDescription = null,
+                                                        tint = statusColor,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Text(
+                                                        text = statusLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = statusColor
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = statusColor.copy(alpha = 0.08f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        isProfit -> "COMBINED PROFIT / REMAINING"
+                                                        isLoss -> "COMBINED LOSS / DEFICIT"
+                                                        else -> "COMBINED REMAINING BALANCE"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = statusColor
+                                                )
+                                                Text(
+                                                    text = "${if (netBalance < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(netBalance))}",
+                                                    style = MaterialTheme.typography.headlineSmall,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = statusColor
+                                                )
+                                                if (homeCombineDatePreset != "ALL") {
+                                                    Text(
+                                                        text = "All-Time Remaining: ${if (allTimeRemaining < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(allTimeRemaining))}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Surface(
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = GreenIn.copy(alpha = 0.10f)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text("TOTAL INCOME (IN)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = GreenIn)
+                                                    Text(
+                                                        text = "Rs. ${String.format("%,.0f", totalIn)}",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = GreenIn,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(formatReportEntryCount(inCount), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                            Surface(
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = RedOut.copy(alpha = 0.10f)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text("TOTAL EXPENSES (OUT)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RedOut)
+                                                    Text(
+                                                        text = "Rs. ${String.format("%,.0f", totalOut)}",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = RedOut,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(formatReportEntryCount(outCount), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                            ) {
+                                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                                    Text("Cash in Hand", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(
+                                                        text = "${if (cashNet < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(cashNet))}",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = if (cashNet >= 0) GreenIn else RedOut
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                            ) {
+                                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                                    Text("Bank / Online", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Text(
+                                                        text = "${if (bankOnlineNet < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(bankOnlineNet))}",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = if (bankOnlineNet >= 0) Color(0xFF2563EB) else RedOut
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Button(
+                                            onClick = { viewModel.openCombinedReport(effectiveCombinedIds) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_open_combined_report_btn"),
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                        ) {
+                                            Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Open Full Combined Report", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2497,6 +2951,7 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                     val bizOut = bizTxs.filter { it.type == "OUT" }.sumOf { it.amount }
                     val bizNet = bizIn - bizOut
                     val bizHidden = viewModel.isBalanceHiddenForBusiness(biz, allTeamMembers)
+                    val isSelectedForCombine = isHomeCombineMode && biz.id in effectiveCombinedIds
 
                     val cleanCurr = currentUserEmail.trim().lowercase()
                     val ownerEmail = biz.userEmail.trim().lowercase()
@@ -2509,14 +2964,37 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                         }?.role ?: "Shared"
                     }
 
+                    val toggleBizCombine = {
+                        if (bizHidden) {
+                            Toast.makeText(context, "Balances hidden by Admin — cannot include in combined view", Toast.LENGTH_SHORT).show()
+                        } else {
+                            homeCombinedBizIds = if (biz.id in homeCombinedBizIds) {
+                                homeCombinedBizIds - biz.id
+                            } else {
+                                homeCombinedBizIds + biz.id
+                            }
+                        }
+                    }
+
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.openBusinessBooks(biz) }
+                            .clickable {
+                                if (isHomeCombineMode) {
+                                    toggleBizCombine()
+                                } else {
+                                    viewModel.openBusinessBooks(biz)
+                                }
+                            }
                             .testTag("home_biz_card_${biz.id}"),
                         shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelectedForCombine) GreenIn.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(
+                            width = if (isSelectedForCombine) 1.5.dp else 1.dp,
+                            color = if (isSelectedForCombine) GreenIn else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
                         Row(
@@ -2526,18 +3004,27 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = GreenIn.copy(alpha = 0.12f),
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Default.Storefront,
-                                        contentDescription = null,
-                                        tint = GreenIn,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                            if (isHomeCombineMode) {
+                                Checkbox(
+                                    checked = isSelectedForCombine,
+                                    enabled = !bizHidden,
+                                    onCheckedChange = { toggleBizCombine() },
+                                    modifier = Modifier.testTag("home_biz_checkbox_${biz.id}")
+                                )
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = GreenIn.copy(alpha = 0.12f),
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Default.Storefront,
+                                            contentDescription = null,
+                                            tint = GreenIn,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
 
@@ -2615,12 +3102,14 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                         )
                                     }
                                 }
-                                Icon(
-                                    Icons.Default.ChevronRight,
-                                    contentDescription = "Open ${biz.name} books",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                if (!isHomeCombineMode) {
+                                    Icon(
+                                        Icons.Default.ChevronRight,
+                                        contentDescription = "Open ${biz.name} books",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -7438,14 +7927,17 @@ fun ReportsScreen(viewModel: LedgerViewModel) {
     val currentUserEmail by viewModel.currentUserEmail.collectAsStateWithLifecycle()
     val reportSelectedBusinessId by viewModel.reportSelectedBusinessId.collectAsStateWithLifecycle()
     val reportSelectedBookId by viewModel.reportSelectedBookId.collectAsStateWithLifecycle()
+    val isCombinedReportActive by viewModel.isCombinedReportActive.collectAsStateWithLifecycle()
+    val reportSelectedBusinessIds by viewModel.reportSelectedBusinessIds.collectAsStateWithLifecycle()
     val currentUserName = remember(currentUserEmail) { viewModel.syncManager.getName() }
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
 
-    // 3-Level Strictly Isolated Reports Hierarchy:
-    // Level 1: reportSelectedBusinessId == null -> All Businesses (separate card per business)
-    // Level 2: reportSelectedBusinessId != null, reportSelectedBookId == null -> Business & Its Separate Books (Books tab default)
-    // Level 3: reportSelectedBookId != null -> Single Book Report (Overview / Daybook / Mode & Staff / Export)
+    // 3-Level Strictly Isolated Reports Hierarchy + Optional Combined Report:
+    // Level 1: reportSelectedBusinessId == null && !isCombinedReportActive -> Separate Businesses list
+    // Optional Combined Report: isCombinedReportActive == true -> User explicitly picked businesses to combine
+    // Level 2: reportSelectedBusinessId != null, reportSelectedBookId == null -> Selected Business & Its Separate Books
+    // Level 3: reportSelectedBookId != null -> Single Book Report
     val selectedBusiness = remember(reportSelectedBusinessId, businesses) {
         if (reportSelectedBusinessId != null) businesses.find { it.id == reportSelectedBusinessId } else null
     }
@@ -7483,11 +7975,78 @@ fun ReportsScreen(viewModel: LedgerViewModel) {
         else -> "All Modes"
     }
 
-    // --- LEVEL 1: ALL BUSINESSES DIRECTORY (STRICTLY SEPARATE, NEVER MIXED) ---
+    // --- OPTIONAL COMBINED REPORT (ONLY WHEN USER EXPLICITLY ENTERS VIA COMBINE/SELECT) ---
+    if (isCombinedReportActive) {
+        CombinedBusinessesReportContent(
+            viewModel = viewModel,
+            businesses = businesses,
+            allBooks = allBooks,
+            allTransactions = allTransactions,
+            allTeamMembers = allTeamMembers,
+            globalAccounts = globalAccounts,
+            currentUserEmail = currentUserEmail,
+            currentUserName = currentUserName,
+            selectedBusinessIds = reportSelectedBusinessIds,
+            dateRangePreset = dateRangePreset,
+            customStartMillis = customStartMillis,
+            customEndMillis = customEndMillis,
+            paymentModeFilter = paymentModeFilter,
+            onSelectDatePreset = { dateRangePreset = it },
+            onCustomDateRange = { s, e ->
+                customStartMillis = s
+                customEndMillis = e
+                dateRangePreset = "CUSTOM"
+            },
+            onSelectPaymentMode = { paymentModeFilter = it },
+            onOpenBusinessReport = { biz -> viewModel.openBusinessReport(biz) }
+        )
+        return
+    }
+
+    // --- LEVEL 1: ALL BUSINESSES DIRECTORY (STRICTLY SEPARATE BY DEFAULT, NEVER MIXED) ---
     if (selectedBusiness == null) {
+        var isReportsPickMode by remember { mutableStateOf(false) }
+        var pickedReportBizIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+
+        BackHandler(enabled = isReportsPickMode) {
+            isReportsPickMode = false
+            pickedReportBizIds = emptySet()
+        }
+
+        val selectableBusinesses = remember(businesses, allTeamMembers) {
+            businesses.filter { !viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) }
+        }
+        val selectableBizIds = remember(selectableBusinesses) { selectableBusinesses.map { it.id }.toSet() }
+        val effectivePickedIds = remember(pickedReportBizIds, selectableBizIds) {
+            pickedReportBizIds.intersect(selectableBizIds)
+        }
+
         val filteredBusinesses = remember(businesses, businessSearchQuery) {
             if (businessSearchQuery.isBlank()) businesses
             else businesses.filter { it.name.contains(businessSearchQuery, ignoreCase = true) }
+        }
+
+        val pickedPreviewStats = remember(
+            isReportsPickMode,
+            effectivePickedIds,
+            allBooks,
+            allTransactions,
+            dateRangePreset,
+            customStartMillis,
+            customEndMillis
+        ) {
+            if (!isReportsPickMode || effectivePickedIds.isEmpty()) {
+                null
+            } else {
+                val bookIds = allBooks.filter { it.businessId in effectivePickedIds }.map { it.id }.toSet()
+                val txs = allTransactions.filter {
+                    it.bookId in bookIds &&
+                        isTransactionInDateRange(it.timestamp, dateRangePreset, customStartMillis, customEndMillis)
+                }
+                val pIn = txs.filter { it.type == "IN" }.sumOf { it.amount }
+                val pOut = txs.filter { it.type == "OUT" }.sumOf { it.amount }
+                Triple(pIn, pOut, pIn - pOut)
+            }
         }
 
         LazyColumn(
@@ -7503,17 +8062,166 @@ fun ReportsScreen(viewModel: LedgerViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
-                                text = "All Businesses (${businesses.size})",
+                                text = if (isReportsPickMode) {
+                                    "Select Businesses (${effectivePickedIds.size})"
+                                } else {
+                                    "All Businesses (${businesses.size})"
+                                },
                                 fontWeight = FontWeight.ExtraBold,
-                                style = MaterialTheme.typography.titleLarge
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Tap a business to view its separate books & report",
+                                text = if (isReportsPickMode) {
+                                    "Choose businesses to combine Profit/Loss & Reports"
+                                } else {
+                                    "Tap a business to view its separate books & report"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        if (isReportsPickMode) {
+                            FilledTonalButton(
+                                onClick = {
+                                    isReportsPickMode = false
+                                    pickedReportBizIds = emptySet()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("reports_cancel_combine_btn")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Cancel", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else if (selectableBusinesses.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    isReportsPickMode = true
+                                    pickedReportBizIds = emptySet()
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("reports_enter_combine_btn")
+                            ) {
+                                Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Combine", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isReportsPickMode,
+                        enter = fadeIn(spring()) + expandVertically(spring()),
+                        exit = fadeOut(spring()) + shrinkVertically(spring())
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val allPicked = selectableBizIds.isNotEmpty() && effectivePickedIds.size == selectableBizIds.size
+                                FilterChip(
+                                    selected = allPicked,
+                                    onClick = {
+                                        pickedReportBizIds = if (allPicked) emptySet() else selectableBizIds
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (allPicked) Icons.Default.DoneAll else Icons.Default.SelectAll,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            if (allPicked) "All Selected (${selectableBizIds.size})" else "Select All (${selectableBizIds.size})",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("reports_pick_select_all_btn")
+                                )
+                                if (effectivePickedIds.isNotEmpty()) {
+                                    AssistChip(
+                                        onClick = { pickedReportBizIds = emptySet() },
+                                        leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                        label = { Text("Clear", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                        modifier = Modifier.testTag("reports_pick_clear_btn")
+                                    )
+                                }
+                            }
+
+                            if (pickedPreviewStats != null) {
+                                val (pIn, pOut, pNet) = pickedPreviewStats
+                                val isPProfit = pNet >= 0.0
+                                val pColor = if (pNet > 0) GreenIn else if (pNet < 0) RedOut else MaterialTheme.colorScheme.primary
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = pColor.copy(alpha = 0.08f)),
+                                    border = BorderStroke(1.dp, pColor.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Text(
+                                                    text = if (pNet > 0) "Combined Profit (Remaining)" else if (pNet < 0) "Combined Loss" else "Combined Remaining",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = pColor
+                                                )
+                                                Text(
+                                                    text = "${if (pNet < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(pNet))}",
+                                                    style = MaterialTheme.typography.titleLarge,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = pColor
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text("IN: Rs. ${String.format("%,.0f", pIn)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = GreenIn)
+                                                Text("OUT: Rs. ${String.format("%,.0f", pOut)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RedOut)
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                val chosen = effectivePickedIds
+                                                isReportsPickMode = false
+                                                pickedReportBizIds = emptySet()
+                                                viewModel.openCombinedReport(chosen)
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("reports_open_combined_btn"),
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                        ) {
+                                            Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Open Combined Report (${effectivePickedIds.size}) →", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -7597,15 +8305,39 @@ fun ReportsScreen(viewModel: LedgerViewModel) {
                         .sumOf { if (it.type == "IN") it.amount else -it.amount }
                     val bBankNet = bizTxs.filter { !it.paymentMethod.equals("Cash", ignoreCase = true) }
                         .sumOf { if (it.type == "IN") it.amount else -it.amount }
+                    val isPicked = isReportsPickMode && biz.id in effectivePickedIds
+
+                    val toggleReportPick = {
+                        if (bizHidden) {
+                            Toast.makeText(context, "Balances hidden by Admin — cannot include in combined report", Toast.LENGTH_SHORT).show()
+                        } else {
+                            pickedReportBizIds = if (biz.id in pickedReportBizIds) {
+                                pickedReportBizIds - biz.id
+                            } else {
+                                pickedReportBizIds + biz.id
+                            }
+                        }
+                    }
 
                     Card(
-                        onClick = { viewModel.openBusinessReport(biz) },
+                        onClick = {
+                            if (isReportsPickMode) {
+                                toggleReportPick()
+                            } else {
+                                viewModel.openBusinessReport(biz)
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("report_directory_biz_${biz.id}"),
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isPicked) GreenIn.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface
+                        ),
+                        border = BorderStroke(
+                            width = if (isPicked) 1.5.dp else 1.dp,
+                            color = if (isPicked) GreenIn else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -7619,13 +8351,22 @@ fun ReportsScreen(viewModel: LedgerViewModel) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = GreenIn.copy(alpha = 0.12f),
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Default.Storefront, contentDescription = null, tint = GreenIn, modifier = Modifier.size(20.dp))
+                                    if (isReportsPickMode) {
+                                        Checkbox(
+                                            checked = isPicked,
+                                            enabled = !bizHidden,
+                                            onCheckedChange = { toggleReportPick() },
+                                            modifier = Modifier.testTag("reports_biz_checkbox_${biz.id}")
+                                        )
+                                    } else {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = GreenIn.copy(alpha = 0.12f),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Default.Storefront, contentDescription = null, tint = GreenIn, modifier = Modifier.size(20.dp))
+                                            }
                                         }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
@@ -7643,7 +8384,7 @@ fun ReportsScreen(viewModel: LedgerViewModel) {
                                         )
                                     }
                                 }
-                                if (!bizHidden) {
+                                if (!bizHidden && !isReportsPickMode) {
                                     IconButton(
                                         onClick = {
                                             try {
@@ -7726,10 +8467,14 @@ fun ReportsScreen(viewModel: LedgerViewModel) {
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = "View Books & Report →",
+                                    text = if (isReportsPickMode) {
+                                        if (bizHidden) "Restricted" else if (isPicked) "Selected ✓" else "Tap to Select"
+                                    } else {
+                                        "View Books & Report →"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = GreenIn
+                                    color = if (bizHidden) MaterialTheme.colorScheme.onSurfaceVariant else GreenIn
                                 )
                             }
                         }
@@ -9171,6 +9916,1249 @@ fun ReportsScreen(viewModel: LedgerViewModel) {
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("export_csv_button"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Share Excel / CSV File", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CombinedBusinessesReportContent(
+    viewModel: LedgerViewModel,
+    businesses: List<Business>,
+    allBooks: List<Book>,
+    allTransactions: List<Transaction>,
+    allTeamMembers: List<TeamMember>,
+    globalAccounts: List<com.example.data.RegisteredAccount>,
+    currentUserEmail: String,
+    currentUserName: String,
+    selectedBusinessIds: Set<Int>,
+    dateRangePreset: String,
+    customStartMillis: Long?,
+    customEndMillis: Long?,
+    paymentModeFilter: String,
+    onSelectDatePreset: (String) -> Unit,
+    onCustomDateRange: (Long, Long) -> Unit,
+    onSelectPaymentMode: (String) -> Unit,
+    onOpenBusinessReport: (Business) -> Unit
+) {
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+
+    var activeTab by remember { mutableStateOf("OVERVIEW") } // "OVERVIEW", "BUSINESSES", "DAYBOOK", "EXPORT"
+    var categoryChartMode by remember { mutableStateOf("OUT") } // "OUT", "IN"
+    var daybookTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "IN", "OUT"
+
+    val selectableBusinesses = remember(businesses, allTeamMembers) {
+        businesses.filter { !viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) }
+    }
+    val selectableIds = remember(selectableBusinesses) { selectableBusinesses.map { it.id }.toSet() }
+    val hiddenBizCount = businesses.size - selectableBusinesses.size
+
+    val chosenBusinesses = remember(selectableBusinesses, selectedBusinessIds) {
+        selectableBusinesses.filter { it.id in selectedBusinessIds }
+    }
+    val chosenBizIds = remember(chosenBusinesses) { chosenBusinesses.map { it.id }.toSet() }
+    val chosenBooks = remember(allBooks, chosenBizIds) {
+        allBooks.filter { it.businessId in chosenBizIds }
+    }
+    val chosenBookIds = remember(chosenBooks) { chosenBooks.map { it.id }.toSet() }
+
+    val bizLookup = remember(businesses) { businesses.associateBy { it.id } }
+    val bookLookup = remember(allBooks) { allBooks.associateBy { it.id } }
+
+    val allTimeChosenTransactions = remember(allTransactions, chosenBookIds) {
+        allTransactions.filter { it.bookId in chosenBookIds }
+    }
+    val scopedTransactions = remember(
+        allTimeChosenTransactions,
+        dateRangePreset,
+        customStartMillis,
+        customEndMillis,
+        paymentModeFilter
+    ) {
+        allTimeChosenTransactions.filter { tx ->
+            isTransactionInDateRange(tx.timestamp, dateRangePreset, customStartMillis, customEndMillis) &&
+                matchesPaymentModeFilter(tx.paymentMethod, paymentModeFilter)
+        }.sortedByDescending { it.timestamp }
+    }
+
+    val totalIn = remember(scopedTransactions) { scopedTransactions.filter { it.type == "IN" }.sumOf { it.amount } }
+    val totalOut = remember(scopedTransactions) { scopedTransactions.filter { it.type == "OUT" }.sumOf { it.amount } }
+    val netBalance = totalIn - totalOut
+    val inCount = remember(scopedTransactions) { scopedTransactions.count { it.type == "IN" } }
+    val outCount = remember(scopedTransactions) { scopedTransactions.count { it.type == "OUT" } }
+
+    val allTimeRemaining = remember(allTimeChosenTransactions) {
+        val aIn = allTimeChosenTransactions.filter { it.type == "IN" }.sumOf { it.amount }
+        val aOut = allTimeChosenTransactions.filter { it.type == "OUT" }.sumOf { it.amount }
+        aIn - aOut
+    }
+
+    val cashIn = remember(scopedTransactions) {
+        scopedTransactions.filter { it.paymentMethod.equals("Cash", ignoreCase = true) && it.type == "IN" }.sumOf { it.amount }
+    }
+    val cashOut = remember(scopedTransactions) {
+        scopedTransactions.filter { it.paymentMethod.equals("Cash", ignoreCase = true) && it.type == "OUT" }.sumOf { it.amount }
+    }
+    val cashNet = cashIn - cashOut
+    val cashCount = remember(scopedTransactions) {
+        scopedTransactions.count { it.paymentMethod.equals("Cash", ignoreCase = true) }
+    }
+
+    val bankOnlyIn = remember(scopedTransactions) {
+        scopedTransactions.filter { it.paymentMethod.equals("Bank", ignoreCase = true) && it.type == "IN" }.sumOf { it.amount }
+    }
+    val bankOnlyOut = remember(scopedTransactions) {
+        scopedTransactions.filter { it.paymentMethod.equals("Bank", ignoreCase = true) && it.type == "OUT" }.sumOf { it.amount }
+    }
+    val bankOnlyCount = remember(scopedTransactions) {
+        scopedTransactions.count { it.paymentMethod.equals("Bank", ignoreCase = true) }
+    }
+
+    val onlineIn = remember(scopedTransactions) {
+        scopedTransactions.filter { it.paymentMethod.equals("Online", ignoreCase = true) && it.type == "IN" }.sumOf { it.amount }
+    }
+    val onlineOut = remember(scopedTransactions) {
+        scopedTransactions.filter { it.paymentMethod.equals("Online", ignoreCase = true) && it.type == "OUT" }.sumOf { it.amount }
+    }
+    val onlineCount = remember(scopedTransactions) {
+        scopedTransactions.count { it.paymentMethod.equals("Online", ignoreCase = true) }
+    }
+    val bankOnlineNet = (bankOnlyIn + onlineIn) - (bankOnlyOut + onlineOut)
+
+    val dailyTrendPoints = remember(scopedTransactions) {
+        val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val labelFmt = SimpleDateFormat("dd/MM", Locale.getDefault())
+        val groupedByDay = scopedTransactions.groupBy { dayKeyFmt.format(Date(it.timestamp)) }
+        if (groupedByDay.isEmpty()) {
+            emptyList()
+        } else {
+            groupedByDay.entries
+                .sortedBy { it.key }
+                .takeLast(7)
+                .map { (_, dayTxs) ->
+                    val ts = dayTxs.first().timestamp
+                    val dayIn = dayTxs.filter { it.type == "IN" }.sumOf { it.amount }
+                    val dayOut = dayTxs.filter { it.type == "OUT" }.sumOf { it.amount }
+                    Triple(labelFmt.format(Date(ts)), dayIn, dayOut)
+                }
+        }
+    }
+
+    val categoryTotals = remember(scopedTransactions, categoryChartMode) {
+        scopedTransactions
+            .filter { it.type == categoryChartMode }
+            .groupBy { tx ->
+                when {
+                    tx.category.isNotBlank() -> tx.category
+                    tx.remarks.isNotBlank() -> tx.remarks
+                    else -> if (categoryChartMode == "IN") "Income" else "Expense"
+                }
+            }
+            .mapValues { entry -> entry.value.sumOf { it.amount } }
+            .toList()
+            .sortedByDescending { it.second }
+    }
+
+    val perBusinessBreakdown = remember(chosenBusinesses, chosenBooks, scopedTransactions) {
+        chosenBusinesses.map { biz ->
+            val bizBooks = chosenBooks.filter { it.businessId == biz.id }
+            val bizBookIds = bizBooks.map { it.id }.toSet()
+            val bizTxs = scopedTransactions.filter { it.bookId in bizBookIds }
+            val bIn = bizTxs.filter { it.type == "IN" }.sumOf { it.amount }
+            val bOut = bizTxs.filter { it.type == "OUT" }.sumOf { it.amount }
+            val bCashNet = bizTxs.filter { it.paymentMethod.equals("Cash", ignoreCase = true) }
+                .sumOf { if (it.type == "IN") it.amount else -it.amount }
+            val bOnlineNet = bizTxs.filter { !it.paymentMethod.equals("Cash", ignoreCase = true) }
+                .sumOf { if (it.type == "IN") it.amount else -it.amount }
+            Triple(biz, Triple(bIn, bOut, bizTxs.size), Triple(bizBooks.size, bCashNet, bOnlineNet))
+        }.sortedByDescending { it.second.first + it.second.second }
+    }
+
+    val daybookGroups = remember(scopedTransactions, daybookTypeFilter) {
+        val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val chronological = scopedTransactions.sortedBy { it.timestamp }
+        var runningBalance = 0.0
+        val dayClosingMap = mutableMapOf<String, Double>()
+        chronological.forEach { tx ->
+            runningBalance += if (tx.type == "IN") tx.amount else -tx.amount
+            val key = dayKeyFmt.format(Date(tx.timestamp))
+            dayClosingMap[key] = runningBalance
+        }
+
+        val displayed = if (daybookTypeFilter == "ALL") {
+            scopedTransactions
+        } else {
+            scopedTransactions.filter { it.type == daybookTypeFilter }
+        }
+
+        displayed
+            .groupBy { dayKeyFmt.format(Date(it.timestamp)) }
+            .entries
+            .sortedByDescending { it.key }
+            .map { (key, txs) ->
+                val dayTs = txs.first().timestamp
+                val dIn = txs.filter { it.type == "IN" }.sumOf { it.amount }
+                val dOut = txs.filter { it.type == "OUT" }.sumOf { it.amount }
+                val closing = dayClosingMap[key] ?: 0.0
+                Triple(key, dayTs, Triple(dIn, dOut, closing) to txs)
+            }
+    }
+
+    val chartPalette = remember {
+        listOf(
+            Color(0xFF16A34A),
+            Color(0xFFEA580C),
+            Color(0xFF2563EB),
+            Color(0xFF7C3AED),
+            Color(0xFF0D9488),
+            Color(0xFF64748B)
+        )
+    }
+
+    val dateLabel = formatDatePresetLabel(dateRangePreset, customStartMillis, customEndMillis)
+    val modeLabel = when (paymentModeFilter) {
+        "CASH" -> "Cash Only"
+        "BANK" -> "Bank / Online"
+        else -> "All Modes"
+    }
+    val scopeTitle = if (chosenBusinesses.size == selectableBusinesses.size && selectableBusinesses.isNotEmpty()) {
+        "All Businesses (${chosenBusinesses.size})"
+    } else {
+        "${chosenBusinesses.size} Selected Businesses"
+    }
+
+    val exportPdfAction: () -> Unit = {
+        try {
+            val pdfFile = generateMultiBusinessPdfReport(
+                context = context,
+                scopeTitle = "$scopeTitle ($dateLabel • $modeLabel)",
+                transactions = scopedTransactions,
+                bookLookup = bookLookup,
+                bizLookup = bizLookup
+            )
+            shareReportPdfFile(context, pdfFile, "Share Combined Report PDF")
+        } catch (e: Exception) {
+            Toast.makeText(context, "PDF Error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val tabOptions = listOf(
+        "OVERVIEW" to "Overview",
+        "BUSINESSES" to "Businesses (${chosenBusinesses.size})",
+        "DAYBOOK" to "Daybook",
+        "EXPORT" to "Export"
+    )
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Business Multi-Select Chips + Date/Mode Bar + Tabs
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        val allSelected = selectableIds.isNotEmpty() && chosenBizIds.size == selectableIds.size
+                        FilterChip(
+                            selected = allSelected,
+                            onClick = {
+                                if (allSelected) {
+                                    viewModel.setReportBusinessSelection(emptySet())
+                                } else {
+                                    viewModel.setReportBusinessSelection(selectableIds)
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (allSelected) Icons.Default.DoneAll else Icons.Default.SelectAll,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    "All (${selectableIds.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            modifier = Modifier.testTag("combined_chip_select_all")
+                        )
+                    }
+                    if (chosenBizIds.isNotEmpty()) {
+                        item {
+                            AssistChip(
+                                onClick = { viewModel.setReportBusinessSelection(emptySet()) },
+                                leadingIcon = { Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                                label = { Text("Clear", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                                modifier = Modifier.testTag("combined_chip_clear")
+                            )
+                        }
+                    }
+                    items(selectableBusinesses, key = { it.id }) { biz ->
+                        val isBizSelected = biz.id in chosenBizIds
+                        FilterChip(
+                            selected = isBizSelected,
+                            onClick = { viewModel.toggleReportBusinessSelection(biz.id) },
+                            leadingIcon = if (isBizSelected) {
+                                { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                            } else null,
+                            label = {
+                                Text(
+                                    biz.name,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isBizSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.testTag("combined_chip_biz_${biz.id}")
+                        )
+                    }
+                }
+
+                if (hiddenBizCount > 0) {
+                    Text(
+                        text = "$hiddenBizCount business(es) with hidden balances are excluded.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                ReportsCompactFilterBar(
+                    dateRangePreset = dateRangePreset,
+                    customStartMillis = customStartMillis,
+                    customEndMillis = customEndMillis,
+                    onSelectPreset = onSelectDatePreset,
+                    onCustomRangeSelected = onCustomDateRange,
+                    paymentModeFilter = paymentModeFilter,
+                    onSelectPaymentMode = onSelectPaymentMode,
+                    showPdfButton = chosenBusinesses.isNotEmpty(),
+                    onPdfClick = exportPdfAction
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        tabOptions.forEach { (tabKey, tabTitle) ->
+                            val isSelected = activeTab == tabKey
+                            Surface(
+                                onClick = { activeTab = tabKey },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                shadowElevation = if (isSelected) 1.dp else 0.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .testTag("combined_tab_${tabKey.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)) {
+                                    Text(
+                                        text = tabTitle,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) GreenIn else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (chosenBusinesses.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.Checklist, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+                        Text("No Businesses Selected", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Select one or more businesses from the chips above to view Combined Profit/Loss, Remaining Amount, Charts, Daybook, and Exports.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        if (selectableIds.isNotEmpty()) {
+                            Button(
+                                onClick = { viewModel.setReportBusinessSelection(selectableIds) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Select All Businesses (${selectableIds.size})", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            when (activeTab) {
+                "OVERVIEW" -> {
+                    item {
+                        val isProfit = netBalance > 0.0
+                        val isLoss = netBalance < 0.0
+                        val statusColor = when {
+                            isProfit -> GreenIn
+                            isLoss -> RedOut
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        val marginPct = if (totalIn > 0.0) ((kotlin.math.abs(netBalance) / totalIn) * 100.0).roundToInt() else 0
+                        val statusLabel = when {
+                            isProfit && totalIn > 0.0 -> "PROFIT (+$marginPct%)"
+                            isProfit -> "PROFIT"
+                            isLoss && totalIn > 0.0 -> "LOSS (-$marginPct%)"
+                            isLoss -> "LOSS"
+                            else -> "BALANCED"
+                        }
+
+                        Card(
+                            modifier = Modifier.fillMaxWidth().testTag("combined_report_overview_card"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.2.dp, statusColor.copy(alpha = 0.35f)),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = statusColor.copy(alpha = 0.09f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = when {
+                                                        isProfit -> "NET PROFIT (REMAINING)"
+                                                        isLoss -> "NET LOSS (DEFICIT)"
+                                                        else -> "REMAINING BALANCE"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = statusColor
+                                                )
+                                                Text(
+                                                    text = "${if (netBalance < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(netBalance))}",
+                                                    style = MaterialTheme.typography.headlineSmall,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = statusColor
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(20.dp),
+                                                color = statusColor.copy(alpha = 0.16f)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = when {
+                                                            isProfit -> Icons.AutoMirrored.Filled.TrendingUp
+                                                            isLoss -> Icons.AutoMirrored.Filled.TrendingDown
+                                                            else -> Icons.Default.CheckCircle
+                                                        },
+                                                        contentDescription = null,
+                                                        tint = statusColor,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Text(
+                                                        text = statusLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = statusColor
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (dateRangePreset != "ALL" || paymentModeFilter != "ALL") {
+                                            Text(
+                                                text = "All-Time Remaining Balance (Selected Businesses): ${if (allTimeRemaining < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(allTimeRemaining))}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = GreenIn.copy(alpha = 0.1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text("TOTAL INCOME (IN)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = GreenIn)
+                                            Text(
+                                                text = "Rs. ${String.format("%,.0f", totalIn)}",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = GreenIn
+                                            )
+                                            Text(formatReportEntryCount(inCount), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = RedOut.copy(alpha = 0.1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text("TOTAL EXPENSES (OUT)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RedOut)
+                                            Text(
+                                                text = "Rs. ${String.format("%,.0f", totalOut)}",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = RedOut
+                                            )
+                                            Text(formatReportEntryCount(outCount), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Icon(Icons.Default.Payments, contentDescription = null, tint = GreenIn, modifier = Modifier.size(15.dp))
+                                                Text("Cash Remaining", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                            Text(
+                                                text = "${if (cashNet < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(cashNet))}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (cashNet >= 0) GreenIn else RedOut
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Icon(Icons.Default.AccountBalance, contentDescription = null, tint = Color(0xFF2563EB), modifier = Modifier.size(15.dp))
+                                                Text("Bank / Online Remaining", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                            Text(
+                                                text = "${if (bankOnlineNet < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(bankOnlineNet))}",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (bankOnlineNet >= 0) Color(0xFF2563EB) else RedOut
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Cash In vs Out Ratio Donut
+                    item {
+                        val totalVolume = totalIn + totalOut
+                        val inPct = if (totalVolume > 0) ((totalIn / totalVolume) * 100.0).toInt() else 0
+                        val outPct = if (totalVolume > 0) 100 - inPct else 0
+
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Column {
+                                    Text("Cash In vs Cash Out Ratio", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                    Text("Combined ratio across $scopeTitle", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(110.dp), contentAlignment = Alignment.Center) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val diameter = size.minDimension
+                                            val strokeWidth = diameter * 0.2f
+                                            val arcSize = Size(diameter - strokeWidth, diameter - strokeWidth)
+                                            val topLeft = Offset((size.width - arcSize.width) / 2f, (size.height - arcSize.height) / 2f)
+
+                                            if (totalVolume <= 0.0) {
+                                                drawArc(
+                                                    color = Color(0xFFE2E8F0),
+                                                    startAngle = 0f,
+                                                    sweepAngle = 360f,
+                                                    useCenter = false,
+                                                    topLeft = topLeft,
+                                                    size = arcSize,
+                                                    style = Stroke(width = strokeWidth)
+                                                )
+                                            } else {
+                                                val inSweep = ((totalIn / totalVolume) * 360.0).toFloat()
+                                                val outSweep = ((totalOut / totalVolume) * 360.0).toFloat()
+                                                if (inSweep > 0f) {
+                                                    drawArc(
+                                                        color = GreenIn,
+                                                        startAngle = -90f,
+                                                        sweepAngle = inSweep,
+                                                        useCenter = false,
+                                                        topLeft = topLeft,
+                                                        size = arcSize,
+                                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                                                    )
+                                                }
+                                                if (outSweep > 0f) {
+                                                    drawArc(
+                                                        color = RedOut,
+                                                        startAngle = -90f + inSweep,
+                                                        sweepAngle = outSweep,
+                                                        useCenter = false,
+                                                        topLeft = topLeft,
+                                                        size = arcSize,
+                                                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                if (totalVolume > 0) "$inPct%" else "0%",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = GreenIn
+                                            )
+                                            Text("Inflow", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(modifier = Modifier.size(12.dp).background(GreenIn, CircleShape))
+                                            Column {
+                                                Text("Income ($inPct%)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                                Text("Rs. ${String.format("%,.0f", totalIn)}", style = MaterialTheme.typography.bodySmall, color = GreenIn, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(modifier = Modifier.size(12.dp).background(RedOut, CircleShape))
+                                            Column {
+                                                Text("Expenses ($outPct%)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                                Text("Rs. ${String.format("%,.0f", totalOut)}", style = MaterialTheme.typography.bodySmall, color = RedOut, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 7-Day Cash Flow Trend
+                    if (dailyTrendPoints.isNotEmpty()) {
+                        item {
+                            val maxDayAmount = dailyTrendPoints.maxOf { maxOf(it.second, it.third) }.coerceAtLeast(1.0)
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column {
+                                            Text("Combined Cash Flow Trend", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                            Text("Last ${dailyTrendPoints.size} active days", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Box(modifier = Modifier.size(8.dp).background(GreenIn, CircleShape))
+                                                Text("IN", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Box(modifier = Modifier.size(8.dp).background(RedOut, CircleShape))
+                                                Text("OUT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Canvas(modifier = Modifier.fillMaxWidth().height(130.dp)) {
+                                            val count = dailyTrendPoints.size
+                                            val groupWidth = size.width / count.toFloat()
+                                            val barWidth = (groupWidth * 0.28f).coerceAtLeast(8f)
+                                            val gap = 4f
+                                            val chartHeight = size.height
+
+                                            dailyTrendPoints.forEachIndexed { idx, (_, dIn, dOut) ->
+                                                val centerX = idx * groupWidth + groupWidth / 2f
+                                                val inH = ((dIn / maxDayAmount) * (chartHeight * 0.9f)).toFloat()
+                                                val outH = ((dOut / maxDayAmount) * (chartHeight * 0.9f)).toFloat()
+
+                                                if (inH > 0f) {
+                                                    drawRoundRect(
+                                                        color = GreenIn,
+                                                        topLeft = Offset(centerX - barWidth - gap / 2f, chartHeight - inH),
+                                                        size = Size(barWidth, inH),
+                                                        cornerRadius = CornerRadius(6f, 6f)
+                                                    )
+                                                }
+                                                if (outH > 0f) {
+                                                    drawRoundRect(
+                                                        color = RedOut,
+                                                        topLeft = Offset(centerX + gap / 2f, chartHeight - outH),
+                                                        size = Size(barWidth, outH),
+                                                        cornerRadius = CornerRadius(6f, 6f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                                            dailyTrendPoints.forEach { (dLbl, _, _) ->
+                                                Text(text = dLbl, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Category Breakdown (OUT / IN)
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Category Breakdown", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            if (categoryChartMode == "OUT") "Combined Expenses (Cash OUT)" else "Combined Income (Cash IN)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilterChip(selected = categoryChartMode == "OUT", onClick = { categoryChartMode = "OUT" }, label = { Text("OUT", fontWeight = FontWeight.Bold) })
+                                        FilterChip(selected = categoryChartMode == "IN", onClick = { categoryChartMode = "IN" }, label = { Text("IN", fontWeight = FontWeight.Bold) })
+                                    }
+                                }
+
+                                if (categoryTotals.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(90.dp)
+                                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "No ${if (categoryChartMode == "OUT") "Cash OUT" else "Cash IN"} entries in this filter.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                } else {
+                                    val topCategories = categoryTotals.take(5)
+                                    val otherTotal = categoryTotals.drop(5).sumOf { it.second }
+                                    val slices = if (otherTotal > 0.0) topCategories + ("Other" to otherTotal) else topCategories
+                                    val categorySum = slices.sumOf { it.second }.coerceAtLeast(1.0)
+                                    val maxCat = slices.maxOf { it.second }.coerceAtLeast(1.0)
+
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                        ) {
+                                            Box(modifier = Modifier.size(100.dp), contentAlignment = Alignment.Center) {
+                                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                                    val diameter = size.minDimension
+                                                    val strokeWidth = diameter * 0.22f
+                                                    val arcSize = Size(diameter - strokeWidth, diameter - strokeWidth)
+                                                    val topLeft = Offset((size.width - arcSize.width) / 2f, (size.height - arcSize.height) / 2f)
+                                                    var currentAngle = -90f
+                                                    slices.forEachIndexed { idx, (_, amount) ->
+                                                        val sweep = ((amount / categorySum) * 360.0).toFloat()
+                                                        if (sweep > 0f) {
+                                                            drawArc(
+                                                                color = chartPalette[idx % chartPalette.size],
+                                                                startAngle = currentAngle,
+                                                                sweepAngle = sweep,
+                                                                useCenter = false,
+                                                                topLeft = topLeft,
+                                                                size = arcSize,
+                                                                style = Stroke(width = strokeWidth)
+                                                            )
+                                                            currentAngle += sweep
+                                                        }
+                                                    }
+                                                }
+                                                Text("${slices.size}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                                            }
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                slices.forEachIndexed { idx, (label, amount) ->
+                                                    val pct = ((amount / categorySum) * 100.0).toInt()
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                                            Box(modifier = Modifier.size(9.dp).background(chartPalette[idx % chartPalette.size], CircleShape))
+                                                            Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        }
+                                                        Text("$pct%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                                        slices.forEachIndexed { idx, (category, total) ->
+                                            val barColor = chartPalette[idx % chartPalette.size]
+                                            val fraction = (total / maxCat).toFloat().coerceIn(0f, 1f)
+                                            Column {
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(category, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("Rs. ${String.format("%,.0f", total)}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, color = barColor)
+                                                }
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Box(modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(barColor.copy(alpha = 0.12f))) {
+                                                    Box(modifier = Modifier.fillMaxWidth(fraction).height(8.dp).clip(RoundedCornerShape(4.dp)).background(barColor))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Payment Mode Breakdown
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Payment Mode Breakdown", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                listOf(
+                                    Triple("Cash", cashCount, cashIn to cashOut),
+                                    Triple("Bank", bankOnlyCount, bankOnlyIn to bankOnlyOut),
+                                    Triple("Online", onlineCount, onlineIn to onlineOut)
+                                ).forEach { (modeName, mCount, mSums) ->
+                                    val mNet = mSums.first - mSums.second
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("$modeName • ${formatReportEntryCount(mCount)}", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                                Text(
+                                                    text = "Net: Rs. ${String.format("%,.0f", mNet)}",
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (mNet >= 0) GreenIn else RedOut
+                                                )
+                                            }
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("IN: Rs. ${String.format("%,.0f", mSums.first)}", style = MaterialTheme.typography.labelSmall, color = GreenIn, fontWeight = FontWeight.SemiBold)
+                                                Text("OUT: Rs. ${String.format("%,.0f", mSums.second)}", style = MaterialTheme.typography.labelSmall, color = RedOut, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "BUSINESSES" -> {
+                    val maxBizVolume = perBusinessBreakdown.maxOfOrNull { maxOf(it.second.first, it.second.second) }?.coerceAtLeast(1.0) ?: 1.0
+                    items(perBusinessBreakdown, key = { it.first.id }) { (biz, flowTriple, metaTriple) ->
+                        val (bIn, bOut, bTxCount) = flowTriple
+                        val (bBooksCount, bCashNet, bOnlineNet) = metaTriple
+                        val bNet = bIn - bOut
+                        val bColor = if (bNet > 0) GreenIn else if (bNet < 0) RedOut else Color(0xFF1D4ED8)
+                        val inFrac = (bIn / maxBizVolume).toFloat().coerceIn(0f, 1f)
+                        val outFrac = (bOut / maxBizVolume).toFloat().coerceIn(0f, 1f)
+
+                        Card(
+                            onClick = { onOpenBusinessReport(biz) },
+                            modifier = Modifier.fillMaxWidth().testTag("combined_biz_breakdown_${biz.id}"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(biz.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${formatReportBookCount(bBooksCount)} • ${formatReportEntryCount(bTxCount)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = bColor.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = if (bNet > 0) "Profit" else if (bNet < 0) "Loss" else "Balanced",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = bColor,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("IN", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = GreenIn, modifier = Modifier.width(30.dp))
+                                        Box(modifier = Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(GreenIn.copy(alpha = 0.12f))) {
+                                            Box(modifier = Modifier.fillMaxWidth(inFrac).height(8.dp).clip(RoundedCornerShape(4.dp)).background(GreenIn))
+                                        }
+                                        Text("Rs. ${String.format("%,.0f", bIn)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = GreenIn)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("OUT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RedOut, modifier = Modifier.width(30.dp))
+                                        Box(modifier = Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(RedOut.copy(alpha = 0.12f))) {
+                                            Box(modifier = Modifier.fillMaxWidth(outFrac).height(8.dp).clip(RoundedCornerShape(4.dp)).background(RedOut))
+                                        }
+                                        Text("Rs. ${String.format("%,.0f", bOut)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RedOut)
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = "Remaining: ${if (bNet < 0) "-" else ""}Rs. ${String.format("%,.0f", kotlin.math.abs(bNet))}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = bColor
+                                        )
+                                        Text(
+                                            text = "Cash: Rs. ${String.format("%,.0f", bCashNet)} • Online: Rs. ${String.format("%,.0f", bOnlineNet)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text("Open Report →", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = GreenIn)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "DAYBOOK" -> {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column {
+                                    Text("Combined Daybook", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                    Text("Daily Cash In, Out & Running Closing across $scopeTitle", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("ALL" to "All Entries", "IN" to "Cash In (+)", "OUT" to "Cash Out (-)").forEach { (k, lbl) ->
+                                        FilterChip(
+                                            selected = daybookTypeFilter == k,
+                                            onClick = { daybookTypeFilter = k },
+                                            label = { Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                                            modifier = Modifier.height(32.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (daybookGroups.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("No entries match this filter.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    } else {
+                        items(daybookGroups, key = { it.first }) { (_, dayTs, pair) ->
+                            val (totals, txs) = pair
+                            val (dIn, dOut, closingBal) = totals
+                            val dayNet = dIn - dOut
+                            val dayLabel = when {
+                                DateUtils.isToday(dayTs) -> "Today • ${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(dayTs))}"
+                                DateUtils.isToday(dayTs + DateUtils.DAY_IN_MILLIS) -> "Yesterday • ${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(dayTs))}"
+                                else -> SimpleDateFormat("EEE, dd MMM yyyy", Locale.getDefault()).format(Date(dayTs))
+                            }
+
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(dayLabel, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = "Closing: Rs. ${String.format("%,.0f", closingBal)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (closingBal >= 0) Color(0xFF1D4ED8) else RedOut
+                                        )
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text("In: Rs. ${String.format("%,.0f", dIn)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = GreenIn)
+                                            Text("Out: Rs. ${String.format("%,.0f", dOut)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RedOut)
+                                            Text(
+                                                text = "Day Net: Rs. ${String.format("%,.0f", dayNet)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (dayNet >= 0) GreenIn else RedOut
+                                            )
+                                        }
+                                    }
+
+                                    txs.forEachIndexed { index, tx ->
+                                        if (index > 0) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                                        }
+                                        val isIn = tx.type == "IN"
+                                        val txBook = bookLookup[tx.bookId]
+                                        val txBiz = txBook?.let { bizLookup[it.businessId] }
+                                        val bizTeam = txBiz?.let { b -> allTeamMembers.filter { it.businessId == b.id } }.orEmpty()
+                                        val author = resolveTransactionAddedBy(
+                                            tx = tx,
+                                            ownerEmail = txBiz?.userEmail ?: "",
+                                            currentUserEmail = currentUserEmail,
+                                            currentUserName = currentUserName,
+                                            teamMembers = bizTeam,
+                                            globalAccounts = globalAccounts
+                                        )
+                                        val titleText = tx.remarks.ifBlank { tx.category.ifBlank { if (isIn) "Cash In" else "Cash Out" } }
+                                        val timeText = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(tx.timestamp))
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(titleText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    text = buildString {
+                                                        if (txBiz != null) append("${txBiz.name} • ")
+                                                        if (txBook != null) append("${txBook.name} • ")
+                                                        append("${tx.paymentMethod} • $timeText")
+                                                        if (author.displayName.isNotBlank()) append(" • By ${author.displayName}")
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "${if (isIn) "+" else "-"} Rs. ${String.format("%,.0f", tx.amount)}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (isIn) GreenIn else RedOut
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "EXPORT" -> {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text("Export Combined Statement", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "Scope: $scopeTitle • $dateLabel • $modeLabel (${formatReportEntryCount(scopedTransactions.size)})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                Button(
+                                    onClick = exportPdfAction,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("combined_share_pdf_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
+                                ) {
+                                    Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Share Combined PDF Statement", fontWeight = FontWeight.Bold)
+                                }
+
+                                Button(
+                                    onClick = {
+                                        val textReport = generateMultiBusinessTextReport(
+                                            scopeTitle = "$scopeTitle ($dateLabel • $modeLabel)",
+                                            transactions = scopedTransactions,
+                                            businesses = chosenBusinesses,
+                                            allBooks = chosenBooks
+                                        )
+                                        val sendIntent = Intent().apply {
+                                            action = Intent.ACTION_SEND
+                                            putExtra(Intent.EXTRA_TEXT, textReport)
+                                            type = "text/plain"
+                                        }
+                                        try {
+                                            sendIntent.setPackage("com.whatsapp")
+                                            context.startActivity(sendIntent)
+                                        } catch (_: Exception) {
+                                            sendIntent.setPackage(null)
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share Combined Report"))
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("combined_share_whatsapp_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366))
+                                ) {
+                                    Icon(Icons.Default.Chat, contentDescription = null, tint = Color.White)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Share on WhatsApp as Text", fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        val csvData = viewModel.getCSVDataForTransactions(scopedTransactions, bookLookup, bizLookup)
+                                        clipboardManager.setText(AnnotatedString(csvData))
+                                        try {
+                                            val safeName = scopeTitle.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "combined_report" }
+                                            val csvFile = File(context.cacheDir, "${safeName}_statement.csv")
+                                            csvFile.writeText(csvData)
+                                            val csvUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", csvFile)
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/csv"
+                                                putExtra(Intent.EXTRA_STREAM, csvUri)
+                                                clipData = ClipData.newRawUri("CashBook Combined CSV", csvUri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share Excel / CSV Statement"))
+                                        } catch (_: Exception) {
+                                            Toast.makeText(context, "CSV copied to clipboard!", Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("combined_share_csv_button"),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Icon(Icons.Default.Share, contentDescription = null)
@@ -15881,12 +17869,18 @@ fun generateMultiBusinessPdfReport(
             canvas.drawText("Rs ${String.format("%,.0f", totalOut)}", 218f, 130f, paint)
 
             val isNeg = netBalance < 0
+            val multiBizCount = transactions.mapNotNull { bookLookup[it.bookId]?.businessId }.distinct().size
             paint.color = if (isNeg) AndroidColor.parseColor("#FEF2F2") else AndroidColor.parseColor("#EFF6FF")
             canvas.drawRoundRect(381f, 90f, 560f, 145f, 8f, 8f, paint)
             paint.color = if (isNeg) AndroidColor.parseColor("#991B1B") else AndroidColor.parseColor("#1D4ED8")
             paint.textSize = 9f
             paint.isFakeBoldText = true
-            canvas.drawText("Net Balance", 391f, 108f, paint)
+            val netHeading = when {
+                multiBizCount > 1 && netBalance > 0 -> "Net Profit (Remaining)"
+                multiBizCount > 1 && netBalance < 0 -> "Net Loss (Remaining)"
+                else -> "Net Balance"
+            }
+            canvas.drawText(netHeading, 391f, 108f, paint)
             paint.textSize = 13f
             canvas.drawText("Rs ${String.format("%,.0f", netBalance)}", 391f, 130f, paint)
 
@@ -15921,8 +17915,13 @@ fun generateMultiBusinessPdfReport(
             val dateText = SimpleDateFormat("dd MMM yy", Locale.getDefault()).format(Date(tx.timestamp))
             val isIn = tx.type == "IN"
             val bk = bookLookup[tx.bookId]
+            val bz = bk?.let { bizLookup[it.businessId] }
             val desc = tx.remarks.ifBlank { tx.category.ifBlank { bk?.name ?: "" } }
-            val prefix = if (bk != null) "${bk.name.take(12)}: " else ""
+            val prefix = when {
+                bz != null && bk != null -> "${bz.name.take(8)}/${bk.name.take(8)}: "
+                bk != null -> "${bk.name.take(12)}: "
+                else -> ""
+            }
             val combined = "$prefix$desc"
 
             paint.color = AndroidColor.parseColor("#F1F5F9")

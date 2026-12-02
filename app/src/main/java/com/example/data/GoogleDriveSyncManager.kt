@@ -1441,7 +1441,16 @@ class GoogleDriveSyncManager(private val context: Context) {
             cleanName == "offline business"
     }
 
-    suspend fun serializeDatabaseFromDao(dao: LedgerDao): String = withContext(Dispatchers.IO) {
+    private data class SerializedSnapshot(
+        val businesses: List<Business>,
+        val books: List<Book>,
+        val transactions: List<Transaction>,
+        val partyTransactions: List<PartyTransaction>,
+        val preSerializeModifiedTs: Long
+    )
+
+    private suspend fun serializeDatabaseFromDaoWithSnapshot(dao: LedgerDao): Pair<String, SerializedSnapshot> = withContext(Dispatchers.IO) {
+        val preSerializeModifiedTs = prefs.getLong("local_db_last_modified_ts", 0L)
         val activeEmail = getEmail().trim().lowercase()
         val isCloudSession = isRealCloudAccount()
         val allBusinesses = dao.getAllBusinessesList()
@@ -1479,7 +1488,7 @@ class GoogleDriveSyncManager(private val context: Context) {
             it.businessId in exportedBizIds || it.businessName.trim().lowercase() in exportedBizNames
         }
 
-        serializeDatabase(
+        val json = serializeDatabase(
             businesses = ownedOrRelevantBusinesses,
             books = books,
             transactions = transactions,
@@ -1488,7 +1497,67 @@ class GoogleDriveSyncManager(private val context: Context) {
             teamMembers = teamMembers,
             auditLogs = auditLogs
         )
+        Pair(
+            json,
+            SerializedSnapshot(
+                businesses = ownedOrRelevantBusinesses,
+                books = books,
+                transactions = transactions,
+                partyTransactions = partyTransactions,
+                preSerializeModifiedTs = preSerializeModifiedTs
+            )
+        )
     }
+
+    private suspend fun markSerializedSnapshotSynced(dao: LedgerDao, snapshot: SerializedSnapshot) = withContext(Dispatchers.IO) {
+        val currentBusinesses = dao.getAllBusinessesList().associateBy { it.id }
+        snapshot.businesses.forEach { snapBiz ->
+            val curr = currentBusinesses[snapBiz.id]
+            if (curr != null && !curr.isSynced && curr.name == snapBiz.name && curr.userEmail == snapBiz.userEmail) {
+                dao.updateBusiness(curr.copy(isSynced = true))
+            }
+        }
+
+        val currentBooks = dao.getAllBooksList().associateBy { it.id }
+        snapshot.books.forEach { snapBook ->
+            val curr = currentBooks[snapBook.id]
+            if (curr != null && !curr.isSynced && curr.name == snapBook.name && curr.phone == snapBook.phone) {
+                dao.updateBook(curr.copy(isSynced = true))
+            }
+        }
+
+        val currentTxs = dao.getAllTransactionsList().associateBy { it.id }
+        snapshot.transactions.forEach { snapTx ->
+            val curr = currentTxs[snapTx.id]
+            if (curr != null && !curr.isSynced &&
+                curr.amount == snapTx.amount &&
+                curr.type == snapTx.type &&
+                curr.category == snapTx.category &&
+                curr.paymentMethod == snapTx.paymentMethod &&
+                curr.remarks == snapTx.remarks &&
+                curr.timestamp == snapTx.timestamp &&
+                curr.receiptUri == snapTx.receiptUri
+            ) {
+                dao.updateTransaction(curr.copy(isSynced = true))
+            }
+        }
+
+        val currentPTxs = dao.getAllPartyTransactionsList().associateBy { it.id }
+        snapshot.partyTransactions.forEach { snapPTx ->
+            val curr = currentPTxs[snapPTx.id]
+            if (curr != null && !curr.isSynced &&
+                curr.amount == snapPTx.amount &&
+                curr.type == snapPTx.type &&
+                curr.remarks == snapPTx.remarks &&
+                curr.timestamp == snapPTx.timestamp
+            ) {
+                dao.insertPartyTransaction(curr.copy(isSynced = true))
+            }
+        }
+    }
+
+    suspend fun serializeDatabaseFromDao(dao: LedgerDao): String =
+        serializeDatabaseFromDaoWithSnapshot(dao).first
 
     suspend fun restoreDatabase(jsonString: String, dao: LedgerDao): Boolean = withContext(Dispatchers.IO) {
         try {
@@ -1574,62 +1643,101 @@ class GoogleDriveSyncManager(private val context: Context) {
             val bookIdMap = mutableMapOf<Int, Int>()
             val partyIdMap = mutableMapOf<Int, Int>()
 
-            // Restore/Merge Businesses
+            // Restore/Merge Businesses (2-pass: exact name first, then createdAt fallback for renames, never overwrite unsynced local edits)
             if (root.has("businesses")) {
                 val bizArray = root.getJSONArray("businesses")
                 val docAccountEmail = root.optJSONObject("account_info")?.optString("user_email", "")?.trim()?.lowercase() ?: ""
+                data class RemoteBizRow(val oldId: Int, val name: String, val ownerEmail: String, val createdAt: Long)
+                val remoteBizRows = mutableListOf<RemoteBizRow>()
                 for (i in 0 until bizArray.length()) {
                     val obj = bizArray.getJSONObject(i)
                     val oldId = obj.getInt("id")
                     val bName = obj.getString("name")
                     val rawBizEmail = obj.optString("userEmail", "").trim().lowercase()
                     val createdAt = obj.getLong("createdAt")
-
                     if (isCloudSession && isOfflineBusinessOrEmail(rawBizEmail, bName)) continue
                     if (isBusinessDeleted(bName, createdAt)) continue
-
                     val ownerEmail = when {
                         rawBizEmail.isNotBlank() -> rawBizEmail
                         docAccountEmail.isNotBlank() && !docAccountEmail.endsWith(".local") -> docAccountEmail
                         isCloudSession -> sessionEmail
                         else -> sessionEmail
                     }
+                    remoteBizRows.add(RemoteBizRow(oldId, bName, ownerEmail, createdAt))
+                }
 
-                    val defaultMatch = if (existingBizList.size == 1 && existingTxList.isEmpty() &&
-                        (existingBizList[0].userEmail.isBlank() || existingBizList[0].userEmail.equals(ownerEmail, ignoreCase = true)) &&
+                val matchedRemoteBizIndices = mutableSetOf<Int>()
+                // Pass 1: exact name match
+                remoteBizRows.forEachIndexed { idx, row ->
+                    val matchedByName = existingBizList.find {
+                        it.name.equals(row.name, ignoreCase = true) &&
+                            (it.userEmail.isBlank() || it.userEmail.equals(row.ownerEmail, ignoreCase = true)) &&
+                            !bizIdMap.containsValue(it.id)
+                    } ?: existingBizList.find {
+                        it.name.equals(row.name, ignoreCase = true) &&
+                            (it.userEmail.isBlank() || it.userEmail.equals(row.ownerEmail, ignoreCase = true))
+                    }
+                    if (matchedByName != null) {
+                        matchedRemoteBizIndices.add(idx)
+                        bizIdMap[row.oldId] = matchedByName.id
+                        val needsEmailFix = matchedByName.userEmail.isBlank() && row.ownerEmail.isNotBlank()
+                        val needsNameFix = matchedByName.isSynced && !matchedByName.name.equals(row.name, ignoreCase = true) && row.name.isNotBlank()
+                        if (needsEmailFix || needsNameFix) {
+                            val updatedBiz = matchedByName.copy(
+                                name = if (needsNameFix) row.name else matchedByName.name,
+                                userEmail = if (needsEmailFix) row.ownerEmail else matchedByName.userEmail,
+                                isSynced = matchedByName.isSynced
+                            )
+                            dao.updateBusiness(updatedBiz)
+                            val listIdx = existingBizList.indexOfFirst { it.id == matchedByName.id }
+                            if (listIdx >= 0) existingBizList[listIdx] = updatedBiz
+                        }
+                    }
+                }
+
+                // Pass 2: createdAt match (handles renamed business without creating duplicate) or default placeholder match, else insert
+                remoteBizRows.forEachIndexed { idx, row ->
+                    if (idx in matchedRemoteBizIndices) return@forEachIndexed
+                    val matchedByCreatedAt = if (row.createdAt > 0L) {
+                        existingBizList.filter {
+                            it.createdAt == row.createdAt &&
+                                (it.userEmail.isBlank() || it.userEmail.equals(row.ownerEmail, ignoreCase = true)) &&
+                                !bizIdMap.containsValue(it.id)
+                        }.sortedBy { it.isSynced }.firstOrNull() // Prefer locally modified (!isSynced) renamed business first
+                    } else null
+
+                    val defaultMatch = if (matchedByCreatedAt == null && existingBizList.size == 1 && existingTxList.isEmpty() &&
+                        !bizIdMap.containsValue(existingBizList[0].id) &&
+                        (existingBizList[0].userEmail.isBlank() || existingBizList[0].userEmail.equals(row.ownerEmail, ignoreCase = true)) &&
                         (existingBizList[0].name.contains("@") || existingBizList[0].name == "My Business" || existingBizList[0].name == "Main Business")) {
                         existingBizList[0]
                     } else null
 
-                    val matchedByName = existingBizList.find {
-                        it.name.equals(bName, ignoreCase = true) &&
-                            (it.userEmail.isBlank() || it.userEmail.equals(ownerEmail, ignoreCase = true))
-                    } ?: defaultMatch
-
-                    if (matchedByName != null) {
-                        bizIdMap[oldId] = matchedByName.id
-                        val needsEmailFix = matchedByName.userEmail.isBlank() && ownerEmail.isNotBlank()
-                        val needsNameFix = !matchedByName.name.equals(bName, ignoreCase = true) && bName.isNotBlank()
+                    val matched = matchedByCreatedAt ?: defaultMatch
+                    if (matched != null) {
+                        bizIdMap[row.oldId] = matched.id
+                        val needsEmailFix = matched.userEmail.isBlank() && row.ownerEmail.isNotBlank()
+                        val needsNameFix = matched.isSynced && !matched.name.equals(row.name, ignoreCase = true) && row.name.isNotBlank()
                         if (needsEmailFix || needsNameFix) {
-                            val updatedBiz = matchedByName.copy(
-                                name = if (needsNameFix) bName else matchedByName.name,
-                                userEmail = if (needsEmailFix) ownerEmail else matchedByName.userEmail,
-                                isSynced = true
+                            val updatedBiz = matched.copy(
+                                name = if (needsNameFix) row.name else matched.name,
+                                userEmail = if (needsEmailFix) row.ownerEmail else matched.userEmail,
+                                isSynced = matched.isSynced
                             )
                             dao.updateBusiness(updatedBiz)
-                            val idx = existingBizList.indexOfFirst { it.id == matchedByName.id }
-                            if (idx >= 0) existingBizList[idx] = updatedBiz
+                            val listIdx = existingBizList.indexOfFirst { it.id == matched.id }
+                            if (listIdx >= 0) existingBizList[listIdx] = updatedBiz
                         }
                     } else {
                         val newBiz = Business(
                             id = 0,
-                            name = bName,
-                            userEmail = ownerEmail,
-                            createdAt = createdAt,
+                            name = row.name,
+                            userEmail = row.ownerEmail,
+                            createdAt = row.createdAt,
                             isSynced = true
                         )
                         val newId = dao.insertBusiness(newBiz).toInt()
-                        bizIdMap[oldId] = newId
+                        bizIdMap[row.oldId] = newId
                         existingBizList.add(newBiz.copy(id = newId))
                     }
                 }
@@ -1637,10 +1745,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                 // Delete local businesses owned by this user that were deleted on remote (Skip for partial export or when local has newer edits)
                 if (!isPartialExport && remoteTimestamp > localModifiedTs) {
                     val remoteBizIdsInLocal = bizIdMap.values.toSet()
-                    val remoteBizNames = mutableSetOf<String>()
-                    for (i in 0 until bizArray.length()) {
-                        remoteBizNames.add(bizArray.getJSONObject(i).getString("name").trim().lowercase())
-                    }
+                    val remoteBizNames = remoteBizRows.map { it.name.trim().lowercase() }.toSet()
                     val bizToDelete = existingBizList.filter { localBiz ->
                         val belongsToSession = if (isCloudSession) {
                             localBiz.userEmail.equals(sessionEmail, ignoreCase = true)
@@ -1658,10 +1763,12 @@ class GoogleDriveSyncManager(private val context: Context) {
                 }
             }
 
-            // Restore/Merge Books
+            // Restore/Merge Books (2-pass: exact name first, then createdAt fallback for renames, never overwrite unsynced local edits)
             if (root.has("books")) {
                 val booksArray = root.getJSONArray("books")
                 val remoteBookKeys = mutableSetOf<String>()
+                data class RemoteBookRow(val oldId: Int, val mappedBizId: Int, val name: String, val phone: String, val createdAt: Long)
+                val remoteBookRows = mutableListOf<RemoteBookRow>()
                 for (i in 0 until booksArray.length()) {
                     val obj = booksArray.getJSONObject(i)
                     val oldId = obj.getInt("id")
@@ -1670,26 +1777,62 @@ class GoogleDriveSyncManager(private val context: Context) {
                     val bkName = obj.getString("name")
                     val phone = obj.optString("phone", "")
                     val createdAt = obj.getLong("createdAt")
-
                     if (isBookDeleted(mappedBizId, bkName)) continue
-
                     remoteBookKeys.add("$mappedBizId:${bkName.trim().lowercase()}")
+                    remoteBookRows.add(RemoteBookRow(oldId, mappedBizId, bkName, phone, createdAt))
+                }
 
-                    val defaultBookMatch = if (existingBooksList.size == 1 && existingTxList.isEmpty() && existingBooksList[0].businessId == mappedBizId) existingBooksList[0] else null
-                    val matched = existingBooksList.find { it.businessId == mappedBizId && it.name.equals(bkName, ignoreCase = true) } ?: defaultBookMatch
-
-                    if (matched != null) {
-                        bookIdMap[oldId] = matched.id
-                        if ((!matched.name.equals(bkName, ignoreCase = true) && bkName.isNotBlank()) || matched.phone != phone) {
-                            val updatedBook = matched.copy(name = bkName, phone = phone, isSynced = true)
+                val matchedRemoteBookIndices = mutableSetOf<Int>()
+                // Pass 1: exact name match inside mappedBizId
+                remoteBookRows.forEachIndexed { idx, row ->
+                    val matchedByName = existingBooksList.find {
+                        it.businessId == row.mappedBizId &&
+                            it.name.equals(row.name, ignoreCase = true) &&
+                            !bookIdMap.containsValue(it.id)
+                    } ?: existingBooksList.find {
+                        it.businessId == row.mappedBizId && it.name.equals(row.name, ignoreCase = true)
+                    }
+                    if (matchedByName != null) {
+                        matchedRemoteBookIndices.add(idx)
+                        bookIdMap[row.oldId] = matchedByName.id
+                        if (matchedByName.isSynced && ((!matchedByName.name.equals(row.name, ignoreCase = true) && row.name.isNotBlank()) || matchedByName.phone != row.phone)) {
+                            val updatedBook = matchedByName.copy(name = row.name, phone = row.phone, isSynced = true)
                             dao.updateBook(updatedBook)
-                            val idx = existingBooksList.indexOfFirst { it.id == matched.id }
-                            if (idx >= 0) existingBooksList[idx] = updatedBook
+                            val listIdx = existingBooksList.indexOfFirst { it.id == matchedByName.id }
+                            if (listIdx >= 0) existingBooksList[listIdx] = updatedBook
+                        }
+                    }
+                }
+
+                // Pass 2: createdAt match (handles renamed book without duplicating) or default placeholder match, else insert
+                remoteBookRows.forEachIndexed { idx, row ->
+                    if (idx in matchedRemoteBookIndices) return@forEachIndexed
+                    val matchedByCreatedAt = if (row.createdAt > 0L) {
+                        existingBooksList.filter {
+                            it.businessId == row.mappedBizId &&
+                                it.createdAt == row.createdAt &&
+                                !bookIdMap.containsValue(it.id)
+                        }.sortedBy { it.isSynced }.firstOrNull() // Prefer locally modified (!isSynced) renamed book first
+                    } else null
+
+                    val defaultBookMatch = if (matchedByCreatedAt == null && existingBooksList.size == 1 && existingTxList.isEmpty() &&
+                        existingBooksList[0].businessId == row.mappedBizId && !bookIdMap.containsValue(existingBooksList[0].id)) {
+                        existingBooksList[0]
+                    } else null
+
+                    val matched = matchedByCreatedAt ?: defaultBookMatch
+                    if (matched != null) {
+                        bookIdMap[row.oldId] = matched.id
+                        if (matched.isSynced && ((!matched.name.equals(row.name, ignoreCase = true) && row.name.isNotBlank()) || matched.phone != row.phone)) {
+                            val updatedBook = matched.copy(name = row.name, phone = row.phone, isSynced = true)
+                            dao.updateBook(updatedBook)
+                            val listIdx = existingBooksList.indexOfFirst { it.id == matched.id }
+                            if (listIdx >= 0) existingBooksList[listIdx] = updatedBook
                         }
                     } else {
-                        val newBook = Book(id = 0, businessId = mappedBizId, name = bkName, phone = phone, createdAt = createdAt, isSynced = true)
+                        val newBook = Book(id = 0, businessId = row.mappedBizId, name = row.name, phone = row.phone, createdAt = row.createdAt, isSynced = true)
                         val newId = dao.insertBook(newBook).toInt()
-                        bookIdMap[oldId] = newId
+                        bookIdMap[row.oldId] = newId
                         existingBooksList.add(newBook.copy(id = newId))
                     }
                 }
@@ -1775,6 +1918,8 @@ class GoogleDriveSyncManager(private val context: Context) {
 
                     val matched = existingTxList.find { it.timestamp == timestamp && it.bookId == mappedBookId }
                     if (matched != null) {
+                        // Never overwrite an unsynced local edit with stale remote cloud data
+                        if (!matched.isSynced) continue
                         val effectiveAddedByName = addedByName.ifBlank { matched.addedByName }
                         val effectiveAddedByEmail = addedByEmail.ifBlank { matched.addedByEmail }
                         if (matched.amount != amount || matched.type != type || matched.category != category ||
@@ -1852,6 +1997,8 @@ class GoogleDriveSyncManager(private val context: Context) {
 
                     val matched = existingPartyTxList.find { it.timestamp == timestamp && it.partyId == mappedPartyId }
                     if (matched != null) {
+                        // Never overwrite an unsynced local party-entry edit with stale cloud data
+                        if (!matched.isSynced) continue
                         if (matched.amount != amount || matched.type != type || matched.remarks != remarks) {
                             val updatedPTx = matched.copy(
                                 amount = amount,
@@ -2470,7 +2617,9 @@ class GoogleDriveSyncManager(private val context: Context) {
     fun addOrUpdateSharedWorkspace(ref: SharedWorkspaceRef, email: String = getEmail()) {
         val current = getSharedWorkspaces(email).toMutableList()
         val idx = current.indexOfFirst {
-            it.ownerDocId == ref.ownerDocId && it.businessName.equals(ref.businessName, ignoreCase = true)
+            it.ownerDocId == ref.ownerDocId &&
+                (it.businessName.equals(ref.businessName, ignoreCase = true) ||
+                    (ref.businessCreatedAt > 0L && it.businessCreatedAt == ref.businessCreatedAt))
         }
         if (idx >= 0) {
             current[idx] = ref
@@ -2964,12 +3113,19 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
 
         // 1. PULL: Ensure local Room DB has ONLY the permitted shared Books & Transactions, plus Business and TeamMembers
+        val remoteBizCreatedAt = sharedBizObj.optLong("createdAt", 0L)
         var localBiz = dao.getAllBusinessesList().find {
-            it.name.equals(remoteBizName, ignoreCase = true) && it.userEmail.equals(ref.ownerEmail, ignoreCase = true)
+            it.userEmail.equals(ref.ownerEmail, ignoreCase = true) &&
+                (it.name.equals(remoteBizName, ignoreCase = true) ||
+                    it.name.equals(ref.businessName, ignoreCase = true) ||
+                    (remoteBizCreatedAt > 0L && it.createdAt == remoteBizCreatedAt))
         }
         val localBizId = if (localBiz != null) {
-            if (!localBiz.isSynced) {
-                localBiz = localBiz.copy(isSynced = true)
+            if (!localBiz.isSynced || !localBiz.name.equals(remoteBizName, ignoreCase = true)) {
+                localBiz = localBiz.copy(
+                    name = if (localBiz.isSynced) remoteBizName else localBiz.name,
+                    isSynced = true
+                )
                 dao.updateBusiness(localBiz)
             }
             localBiz.id
@@ -2986,34 +3142,60 @@ class GoogleDriveSyncManager(private val context: Context) {
 
         val existingLocalBooks = dao.getAllBooksList().filter { it.businessId == localBizId }.toMutableList()
         val bookOldToLocalId = mutableMapOf<Int, Int>()
+        data class SharedRemoteBook(val oldBookId: Int, val name: String, val phone: String, val createdAt: Long)
+        val sharedRemoteBooks = mutableListOf<SharedRemoteBook>()
         for (i in 0 until ownerBooksArr.length()) {
             val bkObj = ownerBooksArr.getJSONObject(i)
             if (bkObj.optInt("businessId", -1) != remoteBizOldId) continue
             val oldBookId = bkObj.getInt("id")
             if (!remoteSharedBookOldIds.contains(oldBookId)) continue
-            val bkName = bkObj.getString("name")
-            val bkPhone = bkObj.optString("phone", "")
-            val bkCreatedAt = bkObj.optLong("createdAt", System.currentTimeMillis())
-
-            val matched = existingLocalBooks.find { it.name.equals(bkName, ignoreCase = true) }
+            sharedRemoteBooks.add(
+                SharedRemoteBook(
+                    oldBookId = oldBookId,
+                    name = bkObj.getString("name"),
+                    phone = bkObj.optString("phone", ""),
+                    createdAt = bkObj.optLong("createdAt", System.currentTimeMillis())
+                )
+            )
+        }
+        val matchedSharedBookIndices = mutableSetOf<Int>()
+        sharedRemoteBooks.forEachIndexed { idx, sb ->
+            val matched = existingLocalBooks.find { it.name.equals(sb.name, ignoreCase = true) && !bookOldToLocalId.containsValue(it.id) }
+                ?: existingLocalBooks.find { it.name.equals(sb.name, ignoreCase = true) }
             if (matched != null) {
-                bookOldToLocalId[oldBookId] = matched.id
-                if (!matched.isSynced || matched.phone != bkPhone) {
-                    val upd = matched.copy(phone = bkPhone, isSynced = true)
+                matchedSharedBookIndices.add(idx)
+                bookOldToLocalId[sb.oldBookId] = matched.id
+                if (matched.isSynced && (!matched.name.equals(sb.name, ignoreCase = true) || matched.phone != sb.phone)) {
+                    val upd = matched.copy(name = sb.name, phone = sb.phone, isSynced = true)
                     dao.updateBook(upd)
-                    val idx = existingLocalBooks.indexOfFirst { it.id == matched.id }
-                    if (idx >= 0) existingLocalBooks[idx] = upd
+                    val listIdx = existingLocalBooks.indexOfFirst { it.id == matched.id }
+                    if (listIdx >= 0) existingLocalBooks[listIdx] = upd
+                }
+            }
+        }
+        sharedRemoteBooks.forEachIndexed { idx, sb ->
+            if (idx in matchedSharedBookIndices) return@forEachIndexed
+            val matchedByCreatedAt = if (sb.createdAt > 0L) {
+                existingLocalBooks.find { it.createdAt == sb.createdAt && !bookOldToLocalId.containsValue(it.id) }
+            } else null
+            if (matchedByCreatedAt != null) {
+                bookOldToLocalId[sb.oldBookId] = matchedByCreatedAt.id
+                if (matchedByCreatedAt.isSynced && (!matchedByCreatedAt.name.equals(sb.name, ignoreCase = true) || matchedByCreatedAt.phone != sb.phone)) {
+                    val upd = matchedByCreatedAt.copy(name = sb.name, phone = sb.phone, isSynced = true)
+                    dao.updateBook(upd)
+                    val listIdx = existingLocalBooks.indexOfFirst { it.id == matchedByCreatedAt.id }
+                    if (listIdx >= 0) existingLocalBooks[listIdx] = upd
                 }
             } else {
-                val nb = Book(0, localBizId, bkName, bkPhone, bkCreatedAt, true)
+                val nb = Book(0, localBizId, sb.name, sb.phone, sb.createdAt, true)
                 val newId = dao.insertBook(nb).toInt()
-                bookOldToLocalId[oldBookId] = newId
+                bookOldToLocalId[sb.oldBookId] = newId
                 existingLocalBooks.add(nb.copy(id = newId))
             }
         }
 
         // Remove synced local books under this shared biz that owner deleted remotely
-        existingLocalBooks.filter { it.isSynced && !remoteSharedBookNames.contains(it.name.trim().lowercase()) }
+        existingLocalBooks.filter { it.isSynced && !bookOldToLocalId.containsValue(it.id) && !remoteSharedBookNames.contains(it.name.trim().lowercase()) }
             .forEach { delBk ->
                 dao.deleteBook(delBk)
                 existingLocalBooks.remove(delBk)
@@ -3043,6 +3225,10 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             val matched = existingLocalTxs.find { it.timestamp == ts && it.bookId == mappedBookId }
             if (matched != null) {
+                // Preserve collaborator's pending allowed edit so Step 2 (PUSH) uploads it instead of reverting it!
+                if (!matched.isSynced && canModifyTransactionByRoleAndLock(activeRoleFromOwner, "edit_transaction", matched.timestamp, effectiveLockPastEntries)) {
+                    continue
+                }
                 val effAddedName = addedByName.ifBlank { matched.addedByName }
                 val effAddedEmail = addedByEmail.ifBlank { matched.addedByEmail }
                 if (matched.amount != amount || matched.type != type || matched.category != category ||
@@ -3307,7 +3493,9 @@ class GoogleDriveSyncManager(private val context: Context) {
             if (inv.ownerEmail.equals(cleanEmail, ignoreCase = true)) continue
             removeBusinessFromTombstones(inv.businessName)
             val existingRef = getSharedWorkspaces(cleanEmail).firstOrNull {
-                it.ownerDocId == inv.ownerDocId && it.businessName.equals(inv.businessName, ignoreCase = true)
+                it.ownerDocId == inv.ownerDocId &&
+                    (it.businessName.equals(inv.businessName, ignoreCase = true) ||
+                        (inv.businessCreatedAt > 0L && it.businessCreatedAt == inv.businessCreatedAt))
             }
             if (existingRef == null) {
                 newlyAccepted = true
@@ -3455,21 +3643,29 @@ class GoogleDriveSyncManager(private val context: Context) {
             }
 
             var restored = false
-            // Merge valid owned snapshots chronologically (oldest -> newest)
+            val hasInitialRestore = prefs.getBoolean("has_performed_initial_cloud_restore_$primaryDocId", false)
             if (candidateJsons.isNotEmpty()) {
-                val sortedDocs = candidateJsons.sortedBy { it.second }
-                for ((_, _, docJson) in sortedDocs) {
-                    if (restoreDatabase(docJson, dao)) {
-                        restored = true
-                    }
-                }
-                if (primaryCloudJson != null && bestCloudJson != primaryCloudJson) {
+                if (primaryCloudJson != null && bestCloudJson == primaryCloudJson && hasInitialRestore) {
+                    // Steady state: primary doc is already the newest owned snapshot; don't replay stale legacy candidate docs
                     if (restoreDatabase(primaryCloudJson!!, dao)) {
                         restored = true
                     }
-                }
-                if (restored) {
-                    prefs.edit().putBoolean("has_performed_initial_cloud_restore_$primaryDocId", true).apply()
+                } else {
+                    // Initial merge or another owned doc is newer: merge chronologically (oldest -> newest)
+                    val sortedDocs = candidateJsons.sortedBy { it.second }
+                    for ((_, _, docJson) in sortedDocs) {
+                        if (restoreDatabase(docJson, dao)) {
+                            restored = true
+                        }
+                    }
+                    if (primaryCloudJson != null && bestCloudJson != primaryCloudJson) {
+                        if (restoreDatabase(primaryCloudJson!!, dao)) {
+                            restored = true
+                        }
+                    }
+                    if (restored) {
+                        prefs.edit().putBoolean("has_performed_initial_cloud_restore_$primaryDocId", true).apply()
+                    }
                 }
             }
 
@@ -3479,8 +3675,8 @@ class GoogleDriveSyncManager(private val context: Context) {
                 restored = restored || newlyJoinedInvite
             }
 
-            // 3. Serialize user's own businesses after restoration/merge
-            val finalJson = serializeDatabaseFromDao(dao)
+            // 3. Serialize user's own businesses after restoration/merge (capturing snapshot for race-safe synced marking)
+            val (finalJson, serializedSnapshot) = serializeDatabaseFromDaoWithSnapshot(dao)
 
             prefs.edit()
                 .putString("cloud_vault_$primaryDocId", finalJson)
@@ -3538,14 +3734,13 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             if (syncSuccess) {
                 val syncTs = System.currentTimeMillis()
-                prefs.edit()
-                    .putBoolean("user_has_modified_local_db", false)
-                    .putLong("local_db_last_synced_ts", syncTs)
-                    .apply()
-                dao.markAllBusinessesSynced()
-                dao.markAllBooksSynced()
-                dao.markAllTransactionsSynced()
-                dao.markAllPartyTransactionsSynced()
+                val latestModTs = prefs.getLong("local_db_last_modified_ts", 0L)
+                val editor = prefs.edit().putLong("local_db_last_synced_ts", syncTs)
+                if (latestModTs <= serializedSnapshot.preSerializeModifiedTs) {
+                    editor.putBoolean("user_has_modified_local_db", false)
+                }
+                editor.apply()
+                markSerializedSnapshotSynced(dao, serializedSnapshot)
                 return@withContext if (restored) "🟢 Restored & Synced from $syncSource ($userEmail)" else "🟢 Synced with $syncSource ($userEmail)"
             }
 
@@ -3556,10 +3751,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                 val rtdbReq = Request.Builder().url(rtdbUrl).put(rtdbBody).build()
                 client.newCall(rtdbReq).execute().use { rtdbRes ->
                     if (rtdbRes.isSuccessful) {
-                        dao.markAllBusinessesSynced()
-                        dao.markAllBooksSynced()
-                        dao.markAllTransactionsSynced()
-                        dao.markAllPartyTransactionsSynced()
+                        markSerializedSnapshotSynced(dao, serializedSnapshot)
                         return@withContext if (restored) "🟢 Restored & Synced (Realtime DB)" else "🟢 Synced with Realtime DB"
                     } else {
                         if (lastHttpError == null) lastHttpError = "Realtime DB HTTP ${rtdbRes.code}"
@@ -3635,26 +3827,21 @@ class GoogleDriveSyncManager(private val context: Context) {
 
                 if (cloudBackupStr != null) {
                     restoreDatabase(cloudBackupStr!!, dao)
-                    val latestLocalJson = serializeDatabaseFromDao(dao)
+                    val (latestLocalJson, snapshot) = serializeDatabaseFromDaoWithSnapshot(dao)
                     uploadToDrive(token, latestLocalJson, fileId!!)
-                    dao.markAllBusinessesSynced()
-                    dao.markAllBooksSynced()
-                    dao.markAllTransactionsSynced()
-                    dao.markAllPartyTransactionsSynced()
+                    markSerializedSnapshotSynced(dao, snapshot)
                     return@withContext "Synced: Merged and backed up to Google Drive."
                 } else {
-                    val latestLocalJson = serializeDatabaseFromDao(dao)
+                    val (latestLocalJson, snapshot) = serializeDatabaseFromDaoWithSnapshot(dao)
                     uploadToDrive(token, latestLocalJson, fileId!!)
-                    dao.markAllTransactionsSynced()
-                    dao.markAllPartyTransactionsSynced()
+                    markSerializedSnapshotSynced(dao, snapshot)
                     return@withContext "Synced: Backup saved to Google Drive."
                 }
             } else {
                 // 4. Create new backup file on Google Drive
-                val latestLocalJson = serializeDatabaseFromDao(dao)
+                val (latestLocalJson, snapshot) = serializeDatabaseFromDaoWithSnapshot(dao)
                 createNewFileOnDrive(token, latestLocalJson)
-                dao.markAllTransactionsSynced()
-                dao.markAllPartyTransactionsSynced()
+                markSerializedSnapshotSynced(dao, snapshot)
                 return@withContext "Synced: First-time cloud backup completed successfully!"
             }
         } catch (e: Exception) {
