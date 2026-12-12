@@ -336,6 +336,9 @@ interface LedgerDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertParty(party: Party): Long
 
+    @Update
+    suspend fun updateParty(party: Party)
+
     @Delete
     suspend fun deleteParty(party: Party)
 
@@ -576,6 +579,10 @@ class LedgerRepository(private val ledgerDao: LedgerDao) {
 
     suspend fun insertParty(party: Party): Long {
         return ledgerDao.insertParty(party)
+    }
+
+    suspend fun updateParty(party: Party) {
+        ledgerDao.updateParty(party)
     }
 
     suspend fun deleteParty(party: Party) {

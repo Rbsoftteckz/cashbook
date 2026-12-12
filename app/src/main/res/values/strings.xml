@@ -1,3 +1,12 @@
 <resources>
     <string name="app_name">Cash Book pro</string>
+    <string name="drive_backup_title">Google Drive Auto Backup</string>
+    <string name="drive_backup_subtitle">Private app-folder backup running alongside Firebase Cloud Sync</string>
+    <string name="drive_connect_cta">Connect Google Drive</string>
+    <string name="drive_reconnect_cta">Reconnect Google Drive</string>
+    <string name="drive_backup_now_cta">Back Up Now</string>
+    <string name="drive_restore_cta">Restore from Drive</string>
+    <string name="drive_disconnect_cta">Disconnect</string>
+    <string name="drive_export_file_cta">Save Backup File</string>
+    <string name="drive_import_file_cta">Import Backup File</string>
 </resources>

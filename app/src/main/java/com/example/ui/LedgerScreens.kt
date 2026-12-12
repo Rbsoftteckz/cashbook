@@ -14,7 +14,12 @@ import androidx.core.content.ContextCompat
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import coil.compose.AsyncImage
 import android.content.Intent
 import android.content.ClipData
@@ -2356,7 +2361,11 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
 
     var showTransactionDialog by remember { mutableStateOf<String?>(null) }
     var prefillAmountForDialog by remember { mutableStateOf("") }
+    var prefillCategoryForDialog by remember { mutableStateOf("") }
+    var prefillMethodForDialog by remember { mutableStateOf("") }
     var prefillRemarksForDialog by remember { mutableStateOf("") }
+    var prefillReceiptUriForDialog by remember { mutableStateOf<String?>(null) }
+    var isDuplicatePrefillForDialog by remember { mutableStateOf(false) }
     var selectedTxForEdit by remember { mutableStateOf<Transaction?>(null) }
     var txPendingDelete by remember { mutableStateOf<Transaction?>(null) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
@@ -2365,6 +2374,9 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
     var showEditBookDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
     var showWasooliDialog by remember { mutableStateOf(false) }
+    var showBookTransferDialog by remember { mutableStateOf(false) }
+    var pendingCopyMoveTxs by remember { mutableStateOf<List<Transaction>>(emptyList()) }
+    var whatsAppReminderTarget by remember { mutableStateOf<WhatsAppReminderTarget?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
     var dashboardSearchQuery by remember { mutableStateOf("") }
     var dashboardFilterType by remember { mutableStateOf("all") }
@@ -3205,12 +3217,49 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                             }
                         }
 
-                        Text(
-                            text = "${books.size} ${if (books.size == 1) "Book" else "Books"}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (hasPermission(simulatedRole, "add_transaction") && allBooks.any { viewModel.canWriteToBook(it) }) {
+                                Surface(
+                                    onClick = { showBookTransferDialog = true },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = Color(0xFF4F46E5).copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, Color(0xFF4F46E5).copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .testTag("hub_transfer_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.SwapHoriz,
+                                            contentDescription = "Transfer Funds",
+                                            tint = Color(0xFF4F46E5),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Transfer",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF4F46E5),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "${books.size} ${if (books.size == 1) "Book" else "Books"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -3534,7 +3583,7 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                     }
                                 }
 
-                                // Book name + subtle entry count / phone
+                                // Book name + subtle entry count / phone / Wasooli due badge
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -3547,17 +3596,41 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = buildString {
-                                            append("$txCount ")
-                                            append(if (txCount == 1) "entry" else "entries")
-                                            if (bk.phone.isNotBlank()) append(" • ${bk.phone}")
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    val bkDueMillis = wasooliDueDates[bk.id]
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = buildString {
+                                                append("$txCount ")
+                                                append(if (txCount == 1) "entry" else "entries")
+                                                if (bk.phone.isNotBlank()) append(" • ${bk.phone}")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (bkDueMillis != null && bkDueMillis > 0L) {
+                                            val (dueLabel, dueColor) = formatDueBadgeText(bkDueMillis)
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = dueColor.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = dueLabel,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = dueColor,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
 
                                 // Right: Amount + SEND (Green) / REMIND (Orange) pill
@@ -3600,34 +3673,26 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                         )
                                         Surface(
                                             onClick = {
-                                                val bizName = activeBusiness?.name ?: "CashBook Pro"
-                                                val absAmt = String.format("%,.0f", kotlin.math.abs(bkNet))
-                                                val msg = if (isPositive) {
-                                                    "Account summary from $bizName for ${bk.name}: Net IN balance is Rs. $absAmt ($txCount entries)."
-                                                } else {
-                                                    "Payment reminder from $bizName for ${bk.name}: Pending balance is Rs. $absAmt. Please settle at your earliest convenience. Thank you!"
-                                                }
-                                                val sendIntent = Intent().apply {
-                                                    action = Intent.ACTION_SEND
-                                                    putExtra(Intent.EXTRA_TEXT, msg)
-                                                    type = "text/plain"
-                                                    if (bk.phone.isNotBlank()) {
-                                                        putExtra(
-                                                            "jid",
-                                                            "${bk.phone.replace("+", "").replace("-", "").replace(" ", "")}@s.whatsapp.net"
-                                                        )
+                                                val bkDueMillis = wasooliDueDates[bk.id]
+                                                val recentLines = allTransactions
+                                                    .filter { it.bookId == bk.id }
+                                                    .sortedByDescending { it.timestamp }
+                                                    .take(5)
+                                                    .map { t ->
+                                                        val d = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(t.timestamp))
+                                                        val note = t.remarks.ifBlank { t.category.ifBlank { "Entry" } }
+                                                        "$d ${t.type} Rs. ${String.format("%,.0f", t.amount)} ($note)"
                                                     }
-                                                }
-                                                try {
-                                                    context.startActivity(
-                                                        Intent.createChooser(
-                                                            sendIntent,
-                                                            if (isPositive) "Send Book Summary" else "Send Payment Reminder"
-                                                        )
-                                                    )
-                                                } catch (_: Exception) {
-                                                    Toast.makeText(context, "Could not open sharing app", Toast.LENGTH_SHORT).show()
-                                                }
+                                                whatsAppReminderTarget = WhatsAppReminderTarget(
+                                                    title = bk.name,
+                                                    phone = bk.phone,
+                                                    netBalance = bkNet,
+                                                    businessName = activeBusiness?.name ?: "CashBook Pro",
+                                                    dueDateMillis = bkDueMillis,
+                                                    isPartyLedger = false,
+                                                    recentEntriesSummary = recentLines,
+                                                    bookId = bk.id
+                                                )
                                             },
                                             shape = RoundedCornerShape(18.dp),
                                             color = if (isPositive) GreenIn else remindOrange,
@@ -3701,6 +3766,16 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                         Text("${selectedIds.size} selected", fontWeight = FontWeight.Bold)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (hasPermission(simulatedRole, "add_transaction")) {
+                            IconButton(
+                                onClick = {
+                                    pendingCopyMoveTxs = activeBookTransactions.filter { selectedIds.contains(it.id) }
+                                },
+                                modifier = Modifier.testTag("home_batch_copy_move_btn")
+                            ) {
+                                Icon(Icons.Default.DriveFileMove, contentDescription = "Copy or move selected")
+                            }
+                        }
                         IconButton(onClick = {
                             val csvBatch = viewModel.batchGetSelectedCSV()
                             clipboardManager.setText(AnnotatedString(csvBatch))
@@ -3862,26 +3937,25 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                         if (activeBook != null) {
                             Button(
                                 onClick = {
-                                    val phone = activeBook?.phone ?: ""
-                                    val customerName = activeBook?.name ?: "Customer"
-                                    val bizName = activeBusiness?.name ?: "CashBook Pro"
-                                    val dueLine = if (activeWasooliDue != null) {
-                                        " Due date: ${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(activeWasooliDue))}."
-                                    } else ""
-                                    val remMsg = "Payment reminder from $bizName for $customerName: Pending balance is Rs. ${String.format("%,.0f", kotlin.math.abs(activeNet))}.$dueLine Please settle at your earliest convenience. Thank you!"
-                                    val sendIntent = Intent().apply {
-                                        action = Intent.ACTION_SEND
-                                        putExtra(Intent.EXTRA_TEXT, remMsg)
-                                        type = "text/plain"
-                                        if (phone.isNotBlank()) {
-                                            putExtra("jid", "${phone.replace("+", "").replace("-", "").replace(" ", "")}@s.whatsapp.net")
+                                    val bk = activeBook!!
+                                    val recentLines = activeBookTransactions
+                                        .sortedByDescending { it.timestamp }
+                                        .take(5)
+                                        .map { t ->
+                                            val d = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(t.timestamp))
+                                            val note = t.remarks.ifBlank { t.category.ifBlank { "Entry" } }
+                                            "$d ${t.type} Rs. ${String.format("%,.0f", t.amount)} ($note)"
                                         }
-                                    }
-                                    try {
-                                        context.startActivity(Intent.createChooser(sendIntent, "Send Payment Reminder"))
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "Could not open sharing app", Toast.LENGTH_SHORT).show()
-                                    }
+                                    whatsAppReminderTarget = WhatsAppReminderTarget(
+                                        title = bk.name,
+                                        phone = bk.phone,
+                                        netBalance = activeNet,
+                                        businessName = activeBusiness?.name ?: "CashBook Pro",
+                                        dueDateMillis = activeWasooliDue,
+                                        isPartyLedger = false,
+                                        recentEntriesSummary = recentLines,
+                                        bookId = bk.id
+                                    )
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEA580C)),
                                 shape = RoundedCornerShape(16.dp),
@@ -3909,12 +3983,15 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val isSearchActive = showSearchBar || dashboardSearchQuery.isNotBlank() || dashboardFilterType != "all" || dashboardPaymentFilter != "ALL"
-                        val quickActions = listOf(
-                            Triple("Wasooli", Icons.Default.EventAvailable, Color(0xFF0284C7)),
-                            Triple("Call", Icons.Default.Call, Color(0xFF0D9488)),
-                            Triple("PDF", Icons.Default.PictureAsPdf, Color(0xFF7C3AED)),
-                            Triple("Search", Icons.Default.Search, Color(0xFFD97706))
-                        )
+                        val quickActions = buildList {
+                            if (hasPermission(simulatedRole, "add_transaction")) {
+                                add(Triple("Transfer", Icons.Default.SwapHoriz, Color(0xFF4F46E5)))
+                            }
+                            add(Triple("Wasooli", Icons.Default.EventAvailable, Color(0xFF0284C7)))
+                            add(Triple("Call", Icons.Default.Call, Color(0xFF0D9488)))
+                            add(Triple("PDF", Icons.Default.PictureAsPdf, Color(0xFF7C3AED)))
+                            add(Triple("Search", Icons.Default.Search, Color(0xFFD97706)))
+                        }
                         quickActions.forEach { (label, icon, color) ->
                             val highlighted = (label == "Wasooli" && activeWasooliDue != null) ||
                                 (label == "Search" && isSearchActive)
@@ -3925,6 +4002,7 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                 modifier = Modifier
                                     .clickable {
                                         when (label) {
+                                            "Transfer" -> showBookTransferDialog = true
                                             "Wasooli" -> showWasooliDialog = true
                                             "Call" -> {
                                                 val phone = activeBook?.phone?.trim() ?: ""
@@ -4210,6 +4288,27 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                 canDeleteEntry = canDeleteThisTx,
                                 isLockedPastDay = isLockedPastDay,
                                 onToggleSelection = { viewModel.toggleTransactionSelection(tx.id) },
+                                onCopyOrMove = if (hasPermission(simulatedRole, "add_transaction")) {
+                                    { pendingCopyMoveTxs = listOf(tx) }
+                                } else null,
+                                onDuplicateToForm = if (hasPermission(simulatedRole, "add_transaction")) {
+                                    {
+                                        prefillAmountForDialog = formatAmountForInput(tx.amount)
+                                        prefillCategoryForDialog = tx.category
+                                        prefillMethodForDialog = tx.paymentMethod
+                                        prefillRemarksForDialog = tx.remarks
+                                        prefillReceiptUriForDialog = tx.receiptUri
+                                        isDuplicatePrefillForDialog = true
+                                        showTransactionDialog = tx.type
+                                    }
+                                } else null,
+                                onQuickRepeatNow = if (hasPermission(simulatedRole, "add_transaction")) {
+                                    {
+                                        viewModel.duplicateTransaction(tx) { _, msg ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                } else null,
                                 onDelete = {
                                     if (canDeleteThisTx) {
                                         txPendingDelete = tx
@@ -4314,16 +4413,27 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
     if (showTransactionDialog != null) {
         val type = showTransactionDialog!!
         val categories = if (type == "IN") inCategories else outCategories
+        val dupTitle = if (isDuplicatePrefillForDialog) {
+            if (type == "IN") "Re-enter Cash In (Copy)" else "Re-enter Cash Out (Copy)"
+        } else null
         AddEditTransactionDialog(
             type = type,
             categories = categories,
             paymentMethods = paymentMethods,
             initialAmount = prefillAmountForDialog,
+            initialCategory = prefillCategoryForDialog,
+            initialMethod = prefillMethodForDialog,
             initialRemarks = prefillRemarksForDialog,
+            initialReceiptUri = prefillReceiptUriForDialog,
+            customTitle = dupTitle,
             onDismiss = {
                 showTransactionDialog = null
                 prefillAmountForDialog = ""
+                prefillCategoryForDialog = ""
+                prefillMethodForDialog = ""
                 prefillRemarksForDialog = ""
+                prefillReceiptUriForDialog = null
+                isDuplicatePrefillForDialog = false
             },
             onSave = { amount, category, method, remarks, receiptUri, timestamp ->
                 viewModel.addTransaction(amount, type, category, method, remarks, receiptUri, timestamp)
@@ -4332,7 +4442,11 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                 }
                 showTransactionDialog = null
                 prefillAmountForDialog = ""
+                prefillCategoryForDialog = ""
+                prefillMethodForDialog = ""
                 prefillRemarksForDialog = ""
+                prefillReceiptUriForDialog = null
+                isDuplicatePrefillForDialog = false
             }
         )
     }
@@ -4487,6 +4601,78 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
             }
         )
     }
+
+    if (showBookTransferDialog) {
+        BookTransferDialog(
+            businesses = businesses,
+            allBooks = allBooks,
+            allTransactions = allTransactions,
+            initialSourceBookId = activeBook?.id ?: books.firstOrNull()?.id ?: allBooks.firstOrNull()?.id,
+            canWriteToBook = { viewModel.canWriteToBook(it) },
+            isBalanceHiddenForBusiness = { viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) },
+            onDismiss = { showBookTransferDialog = false },
+            onConfirmTransfer = { srcBookId, srcMode, dstBookId, dstMode, amount, category, remarks, timestamp ->
+                viewModel.transferFundsBetweenBooks(
+                    sourceBookId = srcBookId,
+                    sourcePaymentMethod = srcMode,
+                    destinationBookId = dstBookId,
+                    destinationPaymentMethod = dstMode,
+                    amount = amount,
+                    category = category,
+                    remarks = remarks,
+                    timestamp = timestamp
+                ) { ok, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    if (ok) showBookTransferDialog = false
+                }
+            }
+        )
+    }
+
+    if (pendingCopyMoveTxs.isNotEmpty()) {
+        val txsToProcess = pendingCopyMoveTxs
+        val canMoveAny = txsToProcess.any {
+            hasTransactionEntryPermission(simulatedRole, "delete_transaction", it.timestamp, lockPastEntries)
+        }
+        CopyMoveEntryDialog(
+            transactions = txsToProcess,
+            businesses = businesses,
+            allBooks = allBooks,
+            sourceBookId = activeBook?.id ?: txsToProcess.firstOrNull()?.bookId,
+            canWriteToBook = { viewModel.canWriteToBook(it) },
+            canMoveSourceEntries = canMoveAny,
+            onDismiss = { pendingCopyMoveTxs = emptyList() },
+            onConfirmCopyMove = { targetBookId, targetMode, isMove ->
+                viewModel.copyOrMoveTransactionsToBook(
+                    transactions = txsToProcess,
+                    targetBookId = targetBookId,
+                    targetPaymentMethod = targetMode,
+                    isMove = isMove
+                ) { ok, msg ->
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    if (ok) pendingCopyMoveTxs = emptyList()
+                }
+            }
+        )
+    }
+
+    if (whatsAppReminderTarget != null) {
+        val target = whatsAppReminderTarget!!
+        val targetBook = target.bookId?.let { bid -> allBooks.find { it.id == bid } }
+        WhatsAppDueReminderDialog(
+            target = target,
+            onDismiss = { whatsAppReminderTarget = null },
+            onSavePhone = if (targetBook != null) {
+                { newPhone ->
+                    viewModel.updateBook(targetBook.copy(phone = newPhone))
+                    Toast.makeText(context, "Phone saved to ${targetBook.name}", Toast.LENGTH_SHORT).show()
+                }
+            } else null,
+            onUpdateDueDate = if (targetBook != null) {
+                { millis -> viewModel.setWasooliDueDate(targetBook.id, millis) }
+            } else null
+        )
+    }
 }
 
 // --- SCREEN 1: DETAILED TRANSACTIONS ---
@@ -4512,13 +4698,20 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
 
     var showTransactionDialog by remember { mutableStateOf<String?>(null) }
     var prefillAmountForDialog by remember { mutableStateOf("") }
+    var prefillCategoryForDialog by remember { mutableStateOf("") }
+    var prefillMethodForDialog by remember { mutableStateOf("") }
     var prefillRemarksForDialog by remember { mutableStateOf("") }
+    var prefillReceiptUriForDialog by remember { mutableStateOf<String?>(null) }
+    var isDuplicatePrefillForDialog by remember { mutableStateOf(false) }
     var selectedTxForEdit by remember { mutableStateOf<Transaction?>(null) }
     var txPendingDelete by remember { mutableStateOf<Transaction?>(null) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
     var showEditBookDialog by remember { mutableStateOf(false) }
     var showWasooliDialog by remember { mutableStateOf(false) }
+    var showBookTransferDialog by remember { mutableStateOf(false) }
+    var pendingCopyMoveTxs by remember { mutableStateOf<List<Transaction>>(emptyList()) }
+    var whatsAppReminderTarget by remember { mutableStateOf<WhatsAppReminderTarget?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
     var txTypeFilter by remember { mutableStateOf("ALL") } // "ALL", "IN", "OUT"
     var detailPaymentFilter by remember { mutableStateOf("ALL") }
@@ -4617,6 +4810,16 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (hasPermission(simulatedRole, "add_transaction")) {
+                                IconButton(
+                                    onClick = {
+                                        pendingCopyMoveTxs = activeBookTransactions.filter { selectedIds.contains(it.id) }
+                                    },
+                                    modifier = Modifier.testTag("detail_batch_copy_move_btn")
+                                ) {
+                                    Icon(Icons.Default.DriveFileMove, contentDescription = "Copy or move batch")
+                                }
+                            }
                             // Copy batch details
                             IconButton(
                                 onClick = {
@@ -4875,25 +5078,25 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                             // Compact Orange REMIND Button
                             Button(
                                 onClick = {
-                                    val phone = activeBook?.phone ?: ""
-                                    val customerName = activeBook?.name ?: "Account"
-                                    val dueLine = if (activeWasooliDueDate != null) {
-                                        " Due date: ${SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(activeWasooliDueDate))}."
-                                    } else ""
-                                    val remMsg = "Payment reminder for $customerName: Pending balance Rs. ${String.format("%,.0f", kotlin.math.abs(netBalance))}.$dueLine Please settle at your earliest convenience. Thank you!"
-                                    val sendIntent = Intent().apply {
-                                        action = Intent.ACTION_SEND
-                                        putExtra(Intent.EXTRA_TEXT, remMsg)
-                                        type = "text/plain"
-                                        if (phone.isNotBlank()) {
-                                            putExtra("jid", "${phone.replace("+", "").replace("-", "").replace(" ", "")}@s.whatsapp.net")
+                                    val bk = activeBook
+                                    val recentLines = activeBookTransactions
+                                        .sortedByDescending { it.timestamp }
+                                        .take(5)
+                                        .map { t ->
+                                            val d = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(t.timestamp))
+                                            val note = t.remarks.ifBlank { t.category.ifBlank { "Entry" } }
+                                            "$d ${t.type} Rs. ${String.format("%,.0f", t.amount)} ($note)"
                                         }
-                                    }
-                                    try {
-                                        context.startActivity(Intent.createChooser(sendIntent, "Send Payment Reminder"))
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "Could not open sharing app", Toast.LENGTH_SHORT).show()
-                                    }
+                                    whatsAppReminderTarget = WhatsAppReminderTarget(
+                                        title = bk?.name ?: "Account",
+                                        phone = bk?.phone ?: "",
+                                        netBalance = netBalance,
+                                        businessName = activeBusiness?.name ?: "CashBook Pro",
+                                        dueDateMillis = activeWasooliDueDate,
+                                        isPartyLedger = false,
+                                        recentEntriesSummary = recentLines,
+                                        bookId = bk?.id
+                                    )
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEA580C)),
                                 shape = RoundedCornerShape(16.dp),
@@ -4918,11 +5121,14 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val isSearchActive = showSearchBar || searchQuery.isNotBlank() || txTypeFilter != "ALL"
-                        val actions = listOf(
-                            Triple("Wasooli", Icons.Default.EventAvailable, Color(0xFF0284C7)),
-                            Triple("Call", Icons.Default.Call, Color(0xFF0D9488)),
-                            Triple("Search", Icons.Default.Search, Color(0xFFD97706))
-                        )
+                        val actions = buildList {
+                            if (hasPermission(simulatedRole, "add_transaction")) {
+                                add(Triple("Transfer", Icons.Default.SwapHoriz, Color(0xFF4F46E5)))
+                            }
+                            add(Triple("Wasooli", Icons.Default.EventAvailable, Color(0xFF0284C7)))
+                            add(Triple("Call", Icons.Default.Call, Color(0xFF0D9488)))
+                            add(Triple("Search", Icons.Default.Search, Color(0xFFD97706)))
+                        }
                         actions.forEach { (label, icon, color) ->
                             val highlighted = (label == "Wasooli" && activeWasooliDueDate != null) ||
                                     (label == "Search" && isSearchActive)
@@ -4934,6 +5140,7 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                                     .weight(1f)
                                     .clickable {
                                         when (label) {
+                                            "Transfer" -> showBookTransferDialog = true
                                             "Wasooli" -> {
                                                 if (activeBook == null) {
                                                     Toast.makeText(context, "Select a customer book first", Toast.LENGTH_SHORT).show()
@@ -5202,6 +5409,27 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                                     canDeleteEntry = canDeleteThisTx,
                                     isLockedPastDay = isLockedPastDay,
                                     onToggleSelection = { viewModel.toggleTransactionSelection(tx.id) },
+                                    onCopyOrMove = if (hasPermission(simulatedRole, "add_transaction")) {
+                                        { pendingCopyMoveTxs = listOf(tx) }
+                                    } else null,
+                                    onDuplicateToForm = if (hasPermission(simulatedRole, "add_transaction")) {
+                                        {
+                                            prefillAmountForDialog = formatAmountForInput(tx.amount)
+                                            prefillCategoryForDialog = tx.category
+                                            prefillMethodForDialog = tx.paymentMethod
+                                            prefillRemarksForDialog = tx.remarks
+                                            prefillReceiptUriForDialog = tx.receiptUri
+                                            isDuplicatePrefillForDialog = true
+                                            showTransactionDialog = tx.type
+                                        }
+                                    } else null,
+                                    onQuickRepeatNow = if (hasPermission(simulatedRole, "add_transaction")) {
+                                        {
+                                            viewModel.duplicateTransaction(tx) { _, msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    } else null,
                                     onDelete = {
                                         if (canDeleteThisTx) {
                                             txPendingDelete = tx
@@ -5306,16 +5534,27 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
         if (showTransactionDialog != null) {
             val type = showTransactionDialog!!
             val categories = if (type == "IN") inCategories else outCategories
+            val dupTitle = if (isDuplicatePrefillForDialog) {
+                if (type == "IN") "Re-enter Cash In (Copy)" else "Re-enter Cash Out (Copy)"
+            } else null
             AddEditTransactionDialog(
                 type = type,
                 categories = categories,
                 paymentMethods = paymentMethods,
                 initialAmount = prefillAmountForDialog,
+                initialCategory = prefillCategoryForDialog,
+                initialMethod = prefillMethodForDialog,
                 initialRemarks = prefillRemarksForDialog,
+                initialReceiptUri = prefillReceiptUriForDialog,
+                customTitle = dupTitle,
                 onDismiss = {
                     showTransactionDialog = null
                     prefillAmountForDialog = ""
+                    prefillCategoryForDialog = ""
+                    prefillMethodForDialog = ""
                     prefillRemarksForDialog = ""
+                    prefillReceiptUriForDialog = null
+                    isDuplicatePrefillForDialog = false
                 },
                 onSave = { amount, category, method, remarks, receiptUri, timestamp ->
                     viewModel.addTransaction(amount, type, category, method, remarks, receiptUri, timestamp)
@@ -5324,7 +5563,11 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                     }
                     showTransactionDialog = null
                     prefillAmountForDialog = ""
+                    prefillCategoryForDialog = ""
+                    prefillMethodForDialog = ""
                     prefillRemarksForDialog = ""
+                    prefillReceiptUriForDialog = null
+                    isDuplicatePrefillForDialog = false
                 }
             )
         }
@@ -5460,6 +5703,83 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                     }
                     showBatchDeleteConfirm = false
                 }
+            )
+        }
+
+        if (showBookTransferDialog) {
+            val allBusinessesList by viewModel.businesses.collectAsStateWithLifecycle()
+            val allBooksList by viewModel.allBooks.collectAsStateWithLifecycle()
+            val allTransactionsList by viewModel.allTransactions.collectAsStateWithLifecycle()
+            BookTransferDialog(
+                businesses = allBusinessesList,
+                allBooks = allBooksList,
+                allTransactions = allTransactionsList,
+                initialSourceBookId = activeBook?.id ?: allBooksList.firstOrNull()?.id,
+                canWriteToBook = { viewModel.canWriteToBook(it) },
+                isBalanceHiddenForBusiness = { viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) },
+                onDismiss = { showBookTransferDialog = false },
+                onConfirmTransfer = { srcBookId, srcMode, dstBookId, dstMode, amount, category, remarks, timestamp ->
+                    viewModel.transferFundsBetweenBooks(
+                        sourceBookId = srcBookId,
+                        sourcePaymentMethod = srcMode,
+                        destinationBookId = dstBookId,
+                        destinationPaymentMethod = dstMode,
+                        amount = amount,
+                        category = category,
+                        remarks = remarks,
+                        timestamp = timestamp
+                    ) { ok, msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        if (ok) showBookTransferDialog = false
+                    }
+                }
+            )
+        }
+
+        if (pendingCopyMoveTxs.isNotEmpty()) {
+            val allBusinessesList by viewModel.businesses.collectAsStateWithLifecycle()
+            val allBooksList by viewModel.allBooks.collectAsStateWithLifecycle()
+            val txsToProcess = pendingCopyMoveTxs
+            val canMoveAny = txsToProcess.any {
+                hasTransactionEntryPermission(simulatedRole, "delete_transaction", it.timestamp, lockPastEntries)
+            }
+            CopyMoveEntryDialog(
+                transactions = txsToProcess,
+                businesses = allBusinessesList,
+                allBooks = allBooksList,
+                sourceBookId = activeBook?.id ?: txsToProcess.firstOrNull()?.bookId,
+                canWriteToBook = { viewModel.canWriteToBook(it) },
+                canMoveSourceEntries = canMoveAny,
+                onDismiss = { pendingCopyMoveTxs = emptyList() },
+                onConfirmCopyMove = { targetBookId, targetMode, isMove ->
+                    viewModel.copyOrMoveTransactionsToBook(
+                        transactions = txsToProcess,
+                        targetBookId = targetBookId,
+                        targetPaymentMethod = targetMode,
+                        isMove = isMove
+                    ) { ok, msg ->
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        if (ok) pendingCopyMoveTxs = emptyList()
+                    }
+                }
+            )
+        }
+
+        if (whatsAppReminderTarget != null) {
+            val target = whatsAppReminderTarget!!
+            val targetBook = activeBook
+            WhatsAppDueReminderDialog(
+                target = target,
+                onDismiss = { whatsAppReminderTarget = null },
+                onSavePhone = if (targetBook != null) {
+                    { newPhone ->
+                        viewModel.updateBook(targetBook.copy(phone = newPhone))
+                        Toast.makeText(context, "Phone saved to ${targetBook.name}", Toast.LENGTH_SHORT).show()
+                    }
+                } else null,
+                onUpdateDueDate = if (targetBook != null) {
+                    { millis -> viewModel.setWasooliDueDate(targetBook.id, millis) }
+                } else null
             )
         }
     }
@@ -5626,27 +5946,26 @@ fun WasooliScheduleDialog(
                     OutlinedButton(
                         onClick = {
                             val dateOnly = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(selectedDateMillis))
-                            val msg = "Payment reminder for $customerName: Due date is $dateOnly. Pending balance: Rs. ${String.format("%,.0f", kotlin.math.abs(netBalance))}. Thank you!"
-                            val sendIntent = Intent().apply {
-                                action = Intent.ACTION_SEND
-                                putExtra(Intent.EXTRA_TEXT, msg)
-                                type = "text/plain"
-                                if (customerPhone.isNotBlank()) {
-                                    putExtra("jid", "${customerPhone.replace("+", "").replace("-", "").replace(" ", "")}@s.whatsapp.net")
-                                }
-                            }
-                            try {
-                                context.startActivity(Intent.createChooser(sendIntent, "Send Wasooli Reminder"))
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Could not open sharing app", Toast.LENGTH_SHORT).show()
-                            }
+                            val msg = buildWhatsAppDueMessage(
+                                customerName = customerName,
+                                businessName = "CashBook Pro",
+                                netBalance = netBalance,
+                                dueDateMillis = selectedDateMillis,
+                                isPartyLedger = false,
+                                tone = "POLITE"
+                            )
+                            launchWhatsAppMessage(context, customerPhone, msg)
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("wasooli_whatsapp_btn"),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF15803D)),
+                        border = BorderStroke(1.dp, Color(0xFF16A34A).copy(alpha = 0.6f)),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Icon(Icons.Default.Send, contentDescription = "Send WhatsApp Reminder", modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(3.dp))
-                        Text("Share", fontSize = 11.sp)
+                        Text("WhatsApp", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
 
                     if (onTestNotification != null) {
@@ -5699,6 +6018,467 @@ fun WasooliScheduleDialog(
                     TextButton(onClick = { onSaveDueDate(null) }) {
                         Text("Clear", color = MaterialTheme.colorScheme.error)
                     }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+            }
+        }
+    )
+}
+
+data class WhatsAppReminderTarget(
+    val title: String,
+    val phone: String,
+    val netBalance: Double,
+    val businessName: String,
+    val dueDateMillis: Long? = null,
+    val isPartyLedger: Boolean = false,
+    val recentEntriesSummary: List<String> = emptyList(),
+    val bookId: Int? = null,
+    val partyId: Int? = null
+)
+
+fun formatAmountForInput(amount: Double): String {
+    return if (amount % 1.0 == 0.0) amount.toLong().toString()
+    else String.format(Locale.US, "%.2f", amount).trimEnd('0').trimEnd('.')
+}
+
+fun formatWhatsAppPhoneDigits(rawPhone: String): String {
+    val trimmed = rawPhone.trim()
+    if (trimmed.isBlank()) return ""
+    val hasPlus = trimmed.startsWith("+")
+    val digitsOnly = trimmed.filter { it.isDigit() }
+    if (digitsOnly.isEmpty()) return ""
+    return when {
+        hasPlus -> digitsOnly
+        digitsOnly.startsWith("00") && digitsOnly.length > 4 -> digitsOnly.drop(2)
+        digitsOnly.startsWith("03") && digitsOnly.length == 11 -> "92${digitsOnly.drop(1)}"
+        else -> digitsOnly
+    }
+}
+
+fun formatDueBadgeText(dueMillis: Long): Pair<String, Color> {
+    val todayStart = startOfTodayMillis()
+    val tomorrowStart = todayStart + 86_400_000L
+    val dayAfterStart = tomorrowStart + 86_400_000L
+    return when {
+        dueMillis < todayStart -> "Overdue" to Color(0xFFDC2626)
+        dueMillis < tomorrowStart -> "Due Today" to Color(0xFFD97706)
+        dueMillis < dayAfterStart -> "Due Tomorrow" to Color(0xFF0284C7)
+        else -> "Due ${SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(dueMillis))}" to Color(0xFF0284C7)
+    }
+}
+
+fun buildWhatsAppDueMessage(
+    customerName: String,
+    businessName: String,
+    netBalance: Double,
+    dueDateMillis: Long?,
+    isPartyLedger: Boolean,
+    tone: String = "POLITE",
+    recentEntriesSummary: List<String> = emptyList()
+): String {
+    val biz = businessName.ifBlank { "CashBook Pro" }
+    val name = customerName.ifBlank { "Customer" }
+    val absAmt = String.format("%,.0f", kotlin.math.abs(netBalance))
+    val dueDateText = dueDateMillis?.takeIf { it > 0L }?.let {
+        SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(it))
+    }
+    val isCollectionDue = if (isPartyLedger) netBalance >= 0.0 else netBalance <= 0.0
+
+    return when (tone) {
+        "URGENT" -> buildString {
+            append("*Payment Reminder — $biz*\n\n")
+            append("Dear $name,\n")
+            if (isCollectionDue) {
+                append("Your balance of *Rs. $absAmt* is pending for settlement.")
+                if (dueDateText != null) append(" (Due Date: *$dueDateText*)")
+                append("\nKindly clear this due at the earliest and share confirmation.")
+            } else {
+                append("Account balance standing with $biz: *Rs. $absAmt*.")
+                if (dueDateText != null) append(" (Scheduled Date: *$dueDateText*)")
+                append("\nPlease review and confirm.")
+            }
+            append("\n\nThank you!\n— $biz")
+        }
+        "STATEMENT" -> buildString {
+            append("*Account Summary — $biz*\n")
+            append("Account: *$name*\n")
+            if (dueDateText != null) append("Due Date: *$dueDateText*\n")
+            append("------------------------\n")
+            if (recentEntriesSummary.isNotEmpty()) {
+                append("Recent Entries:\n")
+                recentEntriesSummary.take(5).forEach { line ->
+                    append("• $line\n")
+                }
+                append("------------------------\n")
+            }
+            if (isCollectionDue) {
+                append("*Pending Balance Due: Rs. $absAmt*\n")
+                append("Please settle at your convenience. Thank you!")
+            } else {
+                append("*Current Balance: Rs. $absAmt*\n")
+                append("Thank you for doing business with $biz!")
+            }
+        }
+        else -> buildString {
+            append("Assalam-o-Alaikum / Hello *$name*,\n\n")
+            if (isCollectionDue) {
+                append("This is a friendly payment reminder from *$biz*.\n")
+                append("*Pending Due:* Rs. $absAmt\n")
+                if (dueDateText != null) append("*Due Date:* $dueDateText\n")
+                append("\nKindly arrange payment at your earliest convenience. Thank you!")
+            } else {
+                append("Account update from *$biz*:\n")
+                append("*Net Balance:* Rs. $absAmt\n")
+                if (dueDateText != null) append("*Next Date:* $dueDateText\n")
+                append("\nThank you for your business!")
+            }
+        }
+    }
+}
+
+fun launchWhatsAppMessage(context: Context, phone: String, message: String) {
+    val digits = formatWhatsAppPhoneDigits(phone)
+    val encodedText = Uri.encode(message)
+
+    if (digits.length >= 7) {
+        val waUri = Uri.parse("https://wa.me/$digits?text=$encodedText")
+        for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                return
+            } catch (_: Exception) {
+                // Try next WhatsApp package or browser fallback
+            }
+        }
+        try {
+            val viewIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(viewIntent)
+            return
+        } catch (_: Exception) {
+            // Fall through to generic share
+        }
+    } else {
+        for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            try {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, message)
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                return
+            } catch (_: Exception) {
+                // Try next package
+            }
+        }
+    }
+
+    try {
+        val chooser = Intent.createChooser(
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, message)
+            },
+            "Send Payment Reminder"
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        context.startActivity(chooser)
+    } catch (_: Exception) {
+        Toast.makeText(context, "Could not open WhatsApp or sharing app", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun WhatsAppDueReminderDialog(
+    target: WhatsAppReminderTarget,
+    onDismiss: () -> Unit,
+    onSavePhone: ((String) -> Unit)? = null,
+    onUpdateDueDate: ((Long?) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    var phoneInput by remember(target) { mutableStateOf(target.phone) }
+    var selectedTone by remember(target) { mutableStateOf("POLITE") }
+    var dueMillis by remember(target) { mutableStateOf(target.dueDateMillis) }
+    var messageText by remember(target) {
+        mutableStateOf(
+            buildWhatsAppDueMessage(
+                customerName = target.title,
+                businessName = target.businessName,
+                netBalance = target.netBalance,
+                dueDateMillis = target.dueDateMillis,
+                isPartyLedger = target.isPartyLedger,
+                tone = "POLITE",
+                recentEntriesSummary = target.recentEntriesSummary
+            )
+        )
+    }
+
+    val pickContactAction = rememberContactImportAction(context) { _, pickedPhone ->
+        if (pickedPhone.isNotBlank()) {
+            phoneInput = pickedPhone
+        }
+    }
+
+    fun regenerateMessage(tone: String, due: Long?) {
+        selectedTone = tone
+        dueMillis = due
+        messageText = buildWhatsAppDueMessage(
+            customerName = target.title,
+            businessName = target.businessName,
+            netBalance = target.netBalance,
+            dueDateMillis = due,
+            isPartyLedger = target.isPartyLedger,
+            tone = tone,
+            recentEntriesSummary = target.recentEntriesSummary
+        )
+    }
+
+    val isCollectionDue = if (target.isPartyLedger) target.netBalance >= 0.0 else target.netBalance <= 0.0
+    val absAmountStr = "Rs. ${String.format("%,.0f", kotlin.math.abs(target.netBalance))}"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF16A34A).copy(alpha = 0.14f),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Send,
+                            contentDescription = null,
+                            tint = Color(0xFF15803D),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "WhatsApp Due Reminder",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = target.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isCollectionDue) Color(0xFFFFF7ED) else Color(0xFFECFDF5),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isCollectionDue) Color(0xFFEA580C).copy(alpha = 0.35f) else GreenIn.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = if (isCollectionDue) "Pending Amount Due" else "Current Account Balance",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = absAmountStr,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Black,
+                                color = if (isCollectionDue) Color(0xFFEA580C) else GreenIn
+                            )
+                        }
+                        if (dueMillis != null && dueMillis!! > 0L) {
+                            val (dueLbl, dueCol) = formatDueBadgeText(dueMillis!!)
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = dueCol.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = dueLbl,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = dueCol,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = phoneInput,
+                    onValueChange = { phoneInput = it },
+                    label = { Text("Customer WhatsApp Number") },
+                    placeholder = { Text("e.g. +92 300 1234567") },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(onClick = pickContactAction) {
+                            Icon(
+                                Icons.Default.Contacts,
+                                contentDescription = "Pick from Contacts",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("whatsapp_phone_input"),
+                    shape = RoundedCornerShape(10.dp)
+                )
+
+                if (onUpdateDueDate != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Due:",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        listOf("Today" to 0, "+3 Days" to 3, "+7 Days" to 7).forEach { (lbl, days) ->
+                            AssistChip(
+                                onClick = {
+                                    val cal = Calendar.getInstance().apply {
+                                        add(Calendar.DAY_OF_YEAR, days)
+                                        set(Calendar.HOUR_OF_DAY, 23)
+                                        set(Calendar.MINUTE, 59)
+                                    }
+                                    onUpdateDueDate(cal.timeInMillis)
+                                    regenerateMessage(selectedTone, cal.timeInMillis)
+                                },
+                                label = { Text(lbl, fontSize = 11.sp) },
+                                modifier = Modifier.height(28.dp)
+                            )
+                        }
+                        if (dueMillis != null) {
+                            AssistChip(
+                                onClick = {
+                                    onUpdateDueDate(null)
+                                    regenerateMessage(selectedTone, null)
+                                },
+                                label = { Text("Clear", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) },
+                                modifier = Modifier.height(28.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Message template tone chips
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val tones = buildList {
+                        add("POLITE" to "Polite Due")
+                        add("URGENT" to "Urgent Overdue")
+                        if (target.recentEntriesSummary.isNotEmpty()) {
+                            add("STATEMENT" to "Mini Statement")
+                        }
+                    }
+                    tones.forEach { (toneKey, toneLabel) ->
+                        FilterChip(
+                            selected = selectedTone == toneKey,
+                            onClick = { regenerateMessage(toneKey, dueMillis) },
+                            label = { Text(toneLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                            modifier = Modifier.height(30.dp)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = messageText,
+                    onValueChange = { messageText = it },
+                    label = { Text("Reminder Message") },
+                    minLines = 4,
+                    maxLines = 7,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("whatsapp_message_input"),
+                    shape = RoundedCornerShape(10.dp)
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanPhone = phoneInput.trim()
+                    if (onSavePhone != null && cleanPhone != target.phone.trim()) {
+                        onSavePhone(cleanPhone)
+                    }
+                    launchWhatsAppMessage(context, cleanPhone, messageText)
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                modifier = Modifier.testTag("whatsapp_send_reminder_btn")
+            ) {
+                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Send WhatsApp", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = {
+                        val cleanPhone = phoneInput.trim()
+                        if (onSavePhone != null && cleanPhone != target.phone.trim()) {
+                            onSavePhone(cleanPhone)
+                        }
+                        val chooser = Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, messageText)
+                            },
+                            "Send Due Reminder"
+                        )
+                        try {
+                            context.startActivity(chooser)
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "Could not open share sheet", Toast.LENGTH_SHORT).show()
+                        }
+                        onDismiss()
+                    }
+                ) {
+                    Text("More Apps")
                 }
                 TextButton(onClick = onDismiss) {
                     Text("Cancel")
@@ -5764,7 +6544,10 @@ fun TransactionItemCard(
     isLockedPastDay: Boolean = false,
     onToggleSelection: () -> Unit,
     onDelete: () -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onCopyOrMove: (() -> Unit)? = null,
+    onDuplicateToForm: (() -> Unit)? = null,
+    onQuickRepeatNow: (() -> Unit)? = null
 ) {
     var expandedMenu by remember { mutableStateOf(false) }
     var showDetailsDialog by remember { mutableStateOf(false) }
@@ -5849,7 +6632,7 @@ fun TransactionItemCard(
 
                         Spacer(modifier = Modifier.width(6.dp))
 
-                        // Right-hand Amount display + quick menu button
+                        // Right-hand Amount display + 1-tap Duplicate + quick menu button
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
@@ -5861,6 +6644,21 @@ fun TransactionItemCard(
                                     softWrap = false
                                 )
                                 TransactionSyncCheckIndicator(isSynced = transaction.isSynced)
+                            }
+                            if (onDuplicateToForm != null) {
+                                IconButton(
+                                    onClick = onDuplicateToForm,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .testTag("tx_duplicate_btn_${transaction.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = "Duplicate to Re-enter",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                             Box {
                                 IconButton(
@@ -5886,6 +6684,26 @@ fun TransactionItemCard(
                                             showDetailsDialog = true
                                         }
                                     )
+                                    if (onDuplicateToForm != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Duplicate & Re-enter") },
+                                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                            onClick = {
+                                                expandedMenu = false
+                                                onDuplicateToForm()
+                                            }
+                                        )
+                                    }
+                                    if (onQuickRepeatNow != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Repeat Entry Today (1-Tap)") },
+                                            leadingIcon = { Icon(Icons.Default.Replay, contentDescription = null, tint = GreenIn) },
+                                            onClick = {
+                                                expandedMenu = false
+                                                onQuickRepeatNow()
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Select / Bulk Actions") },
                                         leadingIcon = { Icon(Icons.Default.LibraryAddCheck, contentDescription = null) },
@@ -5894,6 +6712,16 @@ fun TransactionItemCard(
                                             onToggleSelection()
                                         }
                                     )
+                                    if (onCopyOrMove != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Copy / Move to Book") },
+                                            leadingIcon = { Icon(Icons.Default.DriveFileMove, contentDescription = null) },
+                                            onClick = {
+                                                expandedMenu = false
+                                                onCopyOrMove()
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -6284,6 +7112,60 @@ fun TransactionItemCard(
                             }
                         }
                     }
+
+                    if (onDuplicateToForm != null || onQuickRepeatNow != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onDuplicateToForm != null) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        showDetailsDialog = false
+                                        onDuplicateToForm()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("tx_detail_duplicate_btn")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Re-enter Copy", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                }
+                            }
+                            if (onQuickRepeatNow != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showDetailsDialog = false
+                                        onQuickRepeatNow()
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("tx_detail_repeat_now_btn")
+                                ) {
+                                    Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp), tint = GreenIn)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Repeat Today", maxLines = 1, softWrap = false, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    if (onCopyOrMove != null) {
+                        OutlinedButton(
+                            onClick = {
+                                showDetailsDialog = false
+                                onCopyOrMove()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tx_detail_copy_move_btn")
+                        ) {
+                            Icon(Icons.Default.DriveFileMove, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Copy / Move to Another Book or Mode")
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -6547,6 +7429,7 @@ fun AddEditTransactionDialog(
     initialReceiptUri: String? = null,
     initialTimestamp: Long = System.currentTimeMillis(),
     isEdit: Boolean = false,
+    customTitle: String? = null,
     onDismiss: () -> Unit,
     onSave: (amount: Double, category: String, method: String, remarks: String, receiptUri: String?, timestamp: Long) -> Unit
 ) {
@@ -6624,7 +7507,7 @@ fun AddEditTransactionDialog(
     }
 
     val isGave = type == "OUT" || type == "GAVE"
-    val screenTitle = if (isEdit) "Edit Entry" else if (isGave) "Cash Out (OUT)" else "Cash In (IN)"
+    val screenTitle = customTitle ?: if (isEdit) "Edit Entry" else if (isGave) "Cash Out (OUT)" else "Cash In (IN)"
     val accentColor = if (isGave) RedOut else GreenIn
 
     Dialog(
@@ -7112,6 +7995,691 @@ fun AddEditTransactionDialog(
     }
 }
 
+@Composable
+fun BookTransferDialog(
+    businesses: List<Business>,
+    allBooks: List<Book>,
+    allTransactions: List<Transaction>,
+    initialSourceBookId: Int?,
+    canWriteToBook: (Book) -> Boolean,
+    isBalanceHiddenForBusiness: (Business) -> Boolean,
+    onDismiss: () -> Unit,
+    onConfirmTransfer: (
+        sourceBookId: Int,
+        sourceMode: String,
+        destBookId: Int,
+        destMode: String,
+        amount: Double,
+        category: String,
+        remarks: String,
+        timestamp: Long
+    ) -> Unit
+) {
+    val context = LocalContext.current
+    val writableBooks = remember(allBooks, businesses) {
+        allBooks.filter { canWriteToBook(it) }
+    }
+    val bizById = remember(businesses) { businesses.associateBy { it.id } }
+    val paymentModes = remember { listOf("Cash", "Bank", "Online") }
+
+    var transferKind by remember { mutableStateOf("BOOK") } // "BOOK" or "BANK_MODE"
+    var sourceBookId by remember(writableBooks, initialSourceBookId) {
+        mutableStateOf(
+            writableBooks.find { it.id == initialSourceBookId }?.id
+                ?: writableBooks.firstOrNull()?.id
+                ?: -1
+        )
+    }
+    var destBookId by remember(writableBooks, sourceBookId, transferKind) {
+        mutableStateOf(
+            if (transferKind == "BANK_MODE") {
+                sourceBookId
+            } else {
+                writableBooks.firstOrNull { it.id != sourceBookId }?.id ?: sourceBookId
+            }
+        )
+    }
+    var sourceMode by remember { mutableStateOf("Cash") }
+    var destMode by remember { mutableStateOf("Bank") }
+    var amountText by remember { mutableStateOf("") }
+    var remarks by remember { mutableStateOf("") }
+    var selectedTimestamp by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    var showSourceBookMenu by remember { mutableStateOf(false) }
+    var showDestBookMenu by remember { mutableStateOf(false) }
+
+    val sourceBook = writableBooks.find { it.id == sourceBookId }
+    val destBook = writableBooks.find { it.id == destBookId }
+
+    val calendar = remember(selectedTimestamp) {
+        Calendar.getInstance().apply { timeInMillis = selectedTimestamp }
+    }
+    val datePicker = remember(context, selectedTimestamp) {
+        DatePickerDialog(
+            context,
+            { _, year, month, dayOfMonth ->
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = selectedTimestamp
+                    set(Calendar.YEAR, year)
+                    set(Calendar.MONTH, month)
+                    set(Calendar.DAY_OF_MONTH, dayOfMonth)
+                }
+                selectedTimestamp = cal.timeInMillis
+            },
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH),
+            calendar.get(Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    fun formatBookSubtitle(book: Book): String {
+        val biz = bizById[book.businessId]
+        val bizName = biz?.name ?: "Business"
+        if (biz != null && isBalanceHiddenForBusiness(biz)) return bizName
+        val net = allTransactions.filter { it.bookId == book.id }
+            .sumOf { if (it.type == "IN") it.amount else -it.amount }
+        val sign = if (net < 0) "-" else ""
+        return "$bizName • Bal: ${sign}Rs. ${String.format("%,.0f", kotlin.math.abs(net))}"
+    }
+
+    val parsedAmount = amountText.trim().toDoubleOrNull() ?: 0.0
+    val isSameTargetAndMode = sourceBook != null && destBook != null &&
+        sourceBook.id == destBook.id && sourceMode.equals(destMode, ignoreCase = true)
+    val canConfirm = writableBooks.isNotEmpty() && sourceBook != null && destBook != null &&
+        parsedAmount > 0.0 && !isSameTargetAndMode
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFF4F46E5))
+                Text(
+                    text = "Transfer Funds",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            if (writableBooks.isEmpty()) {
+                Text(
+                    text = "No writable cashbooks are available for transfers.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Quick Mode Switcher: Book / Business Transfer vs Cash <-> Bank Transfer
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = transferKind == "BOOK",
+                            onClick = {
+                                transferKind = "BOOK"
+                                val otherBook = writableBooks.firstOrNull { it.id != sourceBookId }
+                                if (otherBook != null) destBookId = otherBook.id
+                            },
+                            label = { Text("Book / Business", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("transfer_mode_book_chip")
+                        )
+                        FilterChip(
+                            selected = transferKind == "BANK_MODE",
+                            onClick = {
+                                transferKind = "BANK_MODE"
+                                destBookId = sourceBookId
+                                if (sourceMode.equals(destMode, ignoreCase = true)) {
+                                    sourceMode = "Cash"
+                                    destMode = "Bank"
+                                }
+                            },
+                            label = { Text("Cash ⇄ Bank", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                            leadingIcon = { Icon(Icons.Default.AccountBalance, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("transfer_mode_bank_chip")
+                        )
+                    }
+
+                    // FROM (Cash OUT)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = RedOut.copy(alpha = 0.06f),
+                        border = BorderStroke(1.dp, RedOut.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("FROM (Cash OUT)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RedOut)
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { showSourceBookMenu = true },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("transfer_source_book_btn")
+                                    ) {
+                                        Text(
+                                            text = sourceBook?.name ?: "Select Book",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                    DropdownMenu(
+                                        expanded = showSourceBookMenu,
+                                        onDismissRequest = { showSourceBookMenu = false }
+                                    ) {
+                                        writableBooks.forEach { bk ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(bk.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                        Text(
+                                                            formatBookSubtitle(bk),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    sourceBookId = bk.id
+                                                    if (transferKind == "BANK_MODE") {
+                                                        destBookId = bk.id
+                                                    } else if (destBookId == bk.id && sourceMode.equals(destMode, true)) {
+                                                        destBookId = writableBooks.firstOrNull { it.id != bk.id }?.id ?: bk.id
+                                                    }
+                                                    showSourceBookMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (sourceBook != null) {
+                                Text(
+                                    text = formatBookSubtitle(sourceBook),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                paymentModes.forEach { mode ->
+                                    FilterChip(
+                                        selected = sourceMode.equals(mode, ignoreCase = true),
+                                        onClick = {
+                                            sourceMode = mode
+                                            if (transferKind == "BANK_MODE" && destMode.equals(mode, ignoreCase = true)) {
+                                                destMode = if (mode.equals("Cash", true)) "Bank" else "Cash"
+                                            }
+                                        },
+                                        label = { Text(mode, fontSize = 11.sp) },
+                                        modifier = Modifier.height(30.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick Swap Row
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        FilledTonalIconButton(
+                            onClick = {
+                                val oldSrcBook = sourceBookId
+                                val oldSrcMode = sourceMode
+                                sourceBookId = destBookId
+                                sourceMode = destMode
+                                destBookId = oldSrcBook
+                                destMode = oldSrcMode
+                            },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("transfer_swap_btn")
+                        ) {
+                            Icon(Icons.Default.SwapVert, contentDescription = "Swap Source and Destination", modifier = Modifier.size(20.dp))
+                        }
+                    }
+
+                    // TO (Cash IN)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = GreenIn.copy(alpha = 0.06f),
+                        border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("TO (Cash IN)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = GreenIn)
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { showDestBookMenu = true },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("transfer_dest_book_btn")
+                                    ) {
+                                        Text(
+                                            text = destBook?.name ?: "Select Book",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                    DropdownMenu(
+                                        expanded = showDestBookMenu,
+                                        onDismissRequest = { showDestBookMenu = false }
+                                    ) {
+                                        writableBooks.forEach { bk ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(bk.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                        Text(
+                                                            formatBookSubtitle(bk),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    destBookId = bk.id
+                                                    if (bk.id == sourceBookId && sourceMode.equals(destMode, true)) {
+                                                        destMode = if (sourceMode.equals("Cash", true)) "Bank" else "Cash"
+                                                    }
+                                                    showDestBookMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (destBook != null) {
+                                Text(
+                                    text = formatBookSubtitle(destBook),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                paymentModes.forEach { mode ->
+                                    FilterChip(
+                                        selected = destMode.equals(mode, ignoreCase = true),
+                                        onClick = {
+                                            destMode = mode
+                                            if (transferKind == "BANK_MODE" && sourceMode.equals(mode, ignoreCase = true)) {
+                                                sourceMode = if (mode.equals("Cash", true)) "Bank" else "Cash"
+                                            }
+                                        },
+                                        label = { Text(mode, fontSize = 11.sp) },
+                                        modifier = Modifier.height(30.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { input ->
+                            if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                                amountText = input
+                            }
+                        },
+                        label = { Text("Transfer Amount (Rs.)") },
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("transfer_amount_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = remarks,
+                            onValueChange = { remarks = it },
+                            label = { Text("Note (optional)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("transfer_remarks_input")
+                        )
+                        OutlinedButton(
+                            onClick = { datePicker.show() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Default.EditCalendar, contentDescription = "Pick transfer date", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(selectedTimestamp)),
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (isSameTargetAndMode) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Choose a different book or a different mode (e.g. Cash → Bank).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    } else if (sourceBook != null && destBook != null) {
+                        val amtDisplay = if (parsedAmount > 0.0) "Rs. ${String.format("%,.0f", parsedAmount)} • " else ""
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${amtDisplay}OUT from ${sourceBook.name} ($sourceMode) → IN to ${destBook.name} ($destMode)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (sourceBook != null && destBook != null && parsedAmount > 0.0) {
+                        onConfirmTransfer(
+                            sourceBook.id,
+                            sourceMode,
+                            destBook.id,
+                            destMode,
+                            parsedAmount,
+                            "Fund Transfer",
+                            remarks,
+                            selectedTimestamp
+                        )
+                    }
+                },
+                enabled = canConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("confirm_book_transfer_btn")
+            ) {
+                Text("Transfer Funds", fontWeight = FontWeight.Bold, color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun CopyMoveEntryDialog(
+    transactions: List<Transaction>,
+    businesses: List<Business>,
+    allBooks: List<Book>,
+    sourceBookId: Int?,
+    canWriteToBook: (Book) -> Boolean,
+    canMoveSourceEntries: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmCopyMove: (targetBookId: Int, targetMode: String?, isMove: Boolean) -> Unit
+) {
+    val writableBooks = remember(allBooks, businesses) {
+        allBooks.filter { canWriteToBook(it) }
+    }
+    val bizById = remember(businesses) { businesses.associateBy { it.id } }
+    var isMove by remember(canMoveSourceEntries) { mutableStateOf(false) }
+    var selectedBookId by remember(writableBooks, sourceBookId) {
+        mutableStateOf(
+            writableBooks.firstOrNull { it.id != sourceBookId }?.id
+                ?: writableBooks.firstOrNull()?.id
+                ?: -1
+        )
+    }
+    var selectedModeOverride by remember { mutableStateOf<String?>(null) } // null = keep original
+    var showBookMenu by remember { mutableStateOf(false) }
+
+    val targetBook = writableBooks.find { it.id == selectedBookId }
+    val totalAmount = transactions.sumOf { it.amount }
+    val summaryLabel = if (transactions.size == 1) {
+        val t = transactions.first()
+        val typeWord = if (t.type == "IN") "Cash In" else "Cash Out"
+        "$typeWord Rs. ${String.format("%,.0f", t.amount)}${if (t.remarks.isNotBlank()) " • ${t.remarks}" else ""}"
+    } else {
+        "${transactions.size} entries • Total Rs. ${String.format("%,.0f", totalAmount)}"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.DriveFileMove, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = if (isMove) "Move to Book" else "Copy to Book",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = summaryLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !isMove,
+                        onClick = { isMove = false },
+                        label = { Text("Copy Entry", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("copymove_copy_chip")
+                    )
+                    FilterChip(
+                        selected = isMove,
+                        enabled = canMoveSourceEntries,
+                        onClick = { isMove = true },
+                        label = {
+                            Text(
+                                if (canMoveSourceEntries) "Move Entry" else "Move (Locked)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                if (canMoveSourceEntries) Icons.Default.DriveFileMove else Icons.Default.Lock,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("copymove_move_chip")
+                    )
+                }
+
+                if (writableBooks.isEmpty()) {
+                    Text(
+                        text = "No writable destination cashbooks found.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    Text(
+                        text = "Destination Business & Cashbook",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { showBookMenu = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("copymove_dest_book_btn")
+                        ) {
+                            val bName = targetBook?.let { bk ->
+                                val bizName = bizById[bk.businessId]?.name ?: "Business"
+                                "$bizName • ${bk.name}"
+                            } ?: "Select Cashbook"
+                            Text(
+                                text = bName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                        }
+                        DropdownMenu(
+                            expanded = showBookMenu,
+                            onDismissRequest = { showBookMenu = false }
+                        ) {
+                            writableBooks.forEach { bk ->
+                                val bizName = bizById[bk.businessId]?.name ?: "Business"
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(bk.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text(
+                                                bizName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        selectedBookId = bk.id
+                                        showBookMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Payment Mode in Destination",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf<String?>(null, "Cash", "Bank", "Online").forEach { mode ->
+                            FilterChip(
+                                selected = selectedModeOverride == mode,
+                                onClick = { selectedModeOverride = mode },
+                                label = { Text(mode ?: "Keep Original", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (targetBook != null) {
+                        onConfirmCopyMove(targetBook.id, selectedModeOverride, isMove)
+                    }
+                },
+                enabled = targetBook != null,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("confirm_copy_move_btn")
+            ) {
+                Text(if (isMove) "Move" else "Copy", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
 // --- SCREEN 2: UDHAR BOOK ---
 
 @Composable
@@ -7127,6 +8695,11 @@ fun UdharScreen(viewModel: LedgerViewModel) {
     var partyPhone by remember { mutableStateOf("") }
 
     var showAddPartyTxDialog by remember { mutableStateOf<String?>(null) }
+    var prefillPartyAmount by remember { mutableStateOf("") }
+    var prefillPartyRemarks by remember { mutableStateOf("") }
+    var isDuplicatePartyTx by remember { mutableStateOf(false) }
+    var whatsAppPartyTarget by remember { mutableStateOf<WhatsAppReminderTarget?>(null) }
+    val activeBusiness by viewModel.activeBusiness.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     if (activeParty == null) {
@@ -7265,13 +8838,60 @@ fun UdharScreen(viewModel: LedgerViewModel) {
                                         Text(party.phone, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
-                                Column(horizontalAlignment = Alignment.End) {
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     if (netPartyBalance > 0.0) {
                                         Text("Collect: Rs. ${String.format("%,.0f", netPartyBalance)}", color = GreenIn, fontWeight = FontWeight.Black)
                                     } else if (netPartyBalance < 0.0) {
                                         Text("Pay: Rs. ${String.format("%,.0f", -netPartyBalance)}", color = RedOut, fontWeight = FontWeight.Black)
                                     } else {
                                         Text("Settled", color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
+                                    }
+                                    if (netPartyBalance != 0.0) {
+                                        Surface(
+                                            onClick = {
+                                                val recentLines = txs.sortedByDescending { it.timestamp }.take(5).map { pt ->
+                                                    val d = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(pt.timestamp))
+                                                    val lbl = if (pt.type == "GAVE") "Gave" else "Got"
+                                                    val note = pt.remarks.ifBlank { lbl }
+                                                    "$d $lbl Rs. ${String.format("%,.0f", pt.amount)} ($note)"
+                                                }
+                                                whatsAppPartyTarget = WhatsAppReminderTarget(
+                                                    title = party.name,
+                                                    phone = party.phone,
+                                                    netBalance = netPartyBalance,
+                                                    businessName = activeBusiness?.name ?: "CashBook Pro",
+                                                    isPartyLedger = true,
+                                                    recentEntriesSummary = recentLines,
+                                                    partyId = party.id
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color(0xFF16A34A).copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, Color(0xFF16A34A).copy(alpha = 0.4f)),
+                                            modifier = Modifier.testTag("party_whatsapp_remind_${party.id}")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Send,
+                                                    contentDescription = "Send WhatsApp Due Reminder",
+                                                    tint = Color(0xFF15803D),
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                                Text(
+                                                    text = "WhatsApp",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF15803D)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -7383,14 +9003,49 @@ fun UdharScreen(viewModel: LedgerViewModel) {
                         }
                     }
 
-                    Column(horizontalAlignment = Alignment.End) {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text("Net Account Balance", style = MaterialTheme.typography.bodySmall)
                         if (netBalance > 0.0) {
-                            Text("Will Get: Rs. $netBalance", color = GreenIn, fontWeight = FontWeight.Black)
+                            Text("Will Get: Rs. ${String.format("%,.0f", netBalance)}", color = GreenIn, fontWeight = FontWeight.Black)
                         } else if (netBalance < 0.0) {
-                            Text("Will Give: Rs. ${-netBalance}", color = RedOut, fontWeight = FontWeight.Black)
+                            Text("Will Give: Rs. ${String.format("%,.0f", -netBalance)}", color = RedOut, fontWeight = FontWeight.Black)
                         } else {
                             Text("Balanced Account", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Button(
+                            onClick = {
+                                val recentLines = activePartyTransactions
+                                    .sortedByDescending { it.timestamp }
+                                    .take(5)
+                                    .map { pt ->
+                                        val d = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(pt.timestamp))
+                                        val lbl = if (pt.type == "GAVE") "Gave" else "Got"
+                                        val note = pt.remarks.ifBlank { lbl }
+                                        "$d $lbl Rs. ${String.format("%,.0f", pt.amount)} ($note)"
+                                    }
+                                whatsAppPartyTarget = WhatsAppReminderTarget(
+                                    title = party.name,
+                                    phone = party.phone,
+                                    netBalance = netBalance,
+                                    businessName = activeBusiness?.name ?: "CashBook Pro",
+                                    isPartyLedger = true,
+                                    recentEntriesSummary = recentLines,
+                                    partyId = party.id
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .height(28.dp)
+                                .testTag("party_detail_whatsapp_btn")
+                        ) {
+                            Icon(Icons.Default.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("WhatsApp Remind", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                 }
@@ -7512,8 +9167,27 @@ fun UdharScreen(viewModel: LedgerViewModel) {
                                             fontSize = 16.sp,
                                             color = if (pTx.type == "GAVE") GreenIn else RedOut
                                         )
+                                        if (hasPermission(simulatedRole, "add_transaction")) {
+                                            IconButton(
+                                                onClick = {
+                                                    prefillPartyAmount = formatAmountForInput(pTx.amount)
+                                                    prefillPartyRemarks = pTx.remarks
+                                                    isDuplicatePartyTx = true
+                                                    showAddPartyTxDialog = pTx.type
+                                                },
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .testTag("party_tx_duplicate_${pTx.id}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.ContentCopy,
+                                                    contentDescription = "Duplicate to Re-enter",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
                                         if (hasPermission(simulatedRole, "delete_transaction")) {
-                                            Spacer(modifier = Modifier.width(2.dp))
                                             IconButton(
                                                 onClick = { partyTxPendingDelete = pTx },
                                                 modifier = Modifier.size(30.dp)
@@ -7574,6 +9248,24 @@ fun UdharScreen(viewModel: LedgerViewModel) {
                                     label = "Sync & Reference",
                                     value = "${if (pTx.isSynced) "Synced to Cloud" else "Saved Locally"} • Entry #${pTx.id}"
                                 )
+                                if (hasPermission(simulatedRole, "add_transaction")) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            selectedPartyTxForDetails = null
+                                            prefillPartyAmount = formatAmountForInput(pTx.amount)
+                                            prefillPartyRemarks = pTx.remarks
+                                            isDuplicatePartyTx = true
+                                            showAddPartyTxDialog = pTx.type
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("party_tx_detail_duplicate_btn")
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Re-enter Copy")
+                                    }
+                                }
                             }
                         },
                         confirmButton = {
@@ -7665,17 +9357,46 @@ fun UdharScreen(viewModel: LedgerViewModel) {
         // Add Party Transaction Dialog
         if (showAddPartyTxDialog != null) {
             val type = showAddPartyTxDialog!!
+            val partyDupTitle = if (isDuplicatePartyTx) {
+                if (type == "GAVE") "Re-enter You Gave (Copy)" else "Re-enter You Got (Copy)"
+            } else null
             AddEditTransactionDialog(
                 type = if (type == "GAVE") "OUT" else "IN",
                 categories = listOf("Customer Ledger"),
                 paymentMethods = listOf("Cash"),
-                onDismiss = { showAddPartyTxDialog = null },
+                initialAmount = prefillPartyAmount,
+                initialRemarks = prefillPartyRemarks,
+                customTitle = partyDupTitle,
+                onDismiss = {
+                    showAddPartyTxDialog = null
+                    prefillPartyAmount = ""
+                    prefillPartyRemarks = ""
+                    isDuplicatePartyTx = false
+                },
                 onSave = { amount, category, method, remarks, receiptUri, timestamp ->
                     viewModel.addPartyTransaction(party.id, amount, type, remarks)
                     showAddPartyTxDialog = null
+                    prefillPartyAmount = ""
+                    prefillPartyRemarks = ""
+                    isDuplicatePartyTx = false
                 }
             )
         }
+    }
+
+    if (whatsAppPartyTarget != null) {
+        val target = whatsAppPartyTarget!!
+        val targetParty = target.partyId?.let { pid -> parties.find { it.id == pid } }
+        WhatsAppDueReminderDialog(
+            target = target,
+            onDismiss = { whatsAppPartyTarget = null },
+            onSavePhone = if (targetParty != null) {
+                { newPhone ->
+                    viewModel.updateParty(targetParty.copy(phone = newPhone))
+                    Toast.makeText(context, "Phone saved to ${targetParty.name}", Toast.LENGTH_SHORT).show()
+                }
+            } else null
+        )
     }
 }
 
@@ -12956,7 +14677,139 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
     var isRegisterMode by remember { mutableStateOf(false) }
     var verificationTimestamp by remember { mutableStateOf("") }
 
+    // Google Drive Auto Backup state & launchers
+    val driveLinked by viewModel.driveLinked.collectAsStateWithLifecycle()
+    val driveAccountEmail by viewModel.driveAccountEmail.collectAsStateWithLifecycle()
+    val driveAccountName by viewModel.driveAccountName.collectAsStateWithLifecycle()
+    val driveAutoBackupEnabled by viewModel.driveAutoBackupEnabled.collectAsStateWithLifecycle()
+    val driveLastBackupTs by viewModel.driveLastBackupTs.collectAsStateWithLifecycle()
+    val driveBackupSizeBytes by viewModel.driveBackupSizeBytes.collectAsStateWithLifecycle()
+    val driveLastStatus by viewModel.driveLastStatus.collectAsStateWithLifecycle()
+    val driveNeedsReauth by viewModel.driveNeedsReauth.collectAsStateWithLifecycle()
+    val isDriveSyncing by viewModel.isDriveSyncing.collectAsStateWithLifecycle()
+
+    var driveAuthErrorText by remember { mutableStateOf("") }
+    var showDriveRestoreConfirmDialog by remember { mutableStateOf(false) }
+    var showDriveDisconnectConfirmDialog by remember { mutableStateOf(false) }
+
     val scope = rememberCoroutineScope()
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        try {
+            val authorizationResult = Identity.getAuthorizationClient(context)
+                .getAuthorizationResultFromIntent(activityResult.data)
+            val token = authorizationResult.accessToken
+            if (!token.isNullOrBlank()) {
+                driveAuthErrorText = ""
+                viewModel.onGoogleDriveAuthorized(token) { msg ->
+                    authStateVersion++
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            } else {
+                driveAuthErrorText = "Google Drive authorization did not return an access token."
+            }
+        } catch (e: ApiException) {
+            driveAuthErrorText = when (e.statusCode) {
+                CommonStatusCodes.CANCELED -> "Google Drive sign-in was cancelled."
+                else -> "Google Drive authorization failed (${e.statusCode}): ${e.localizedMessage ?: "Please try again"}"
+            }
+        } catch (e: Exception) {
+            driveAuthErrorText = "Google Drive authorization cancelled or failed: ${e.localizedMessage ?: ""}"
+        }
+    }
+
+    val startGoogleDriveOAuth: () -> Unit = {
+        val activity = context.findFragmentActivity()
+        if (activity == null) {
+            Toast.makeText(context, "Unable to launch Google authorization from this context.", Toast.LENGTH_SHORT).show()
+        } else {
+            driveAuthErrorText = ""
+            val request = AuthorizationRequest.builder()
+                .setRequestedScopes(GoogleDriveSyncManager.DRIVE_SCOPES)
+                .build()
+            Identity.getAuthorizationClient(activity)
+                .authorize(request)
+                .addOnSuccessListener { authorizationResult ->
+                    if (authorizationResult.hasResolution()) {
+                        val pendingIntent = authorizationResult.pendingIntent
+                        if (pendingIntent != null) {
+                            driveAuthLauncher.launch(
+                                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                            )
+                        } else {
+                            driveAuthErrorText = "No Google authorization screen was returned."
+                        }
+                    } else {
+                        val token = authorizationResult.accessToken
+                        if (!token.isNullOrBlank()) {
+                            viewModel.onGoogleDriveAuthorized(token) { msg ->
+                                authStateVersion++
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            driveAuthErrorText = "No Drive access token received."
+                        }
+                    }
+                }
+                .addOnFailureListener { e ->
+                    val apiEx = e as? ApiException
+                    driveAuthErrorText = if (apiEx != null) {
+                        when (apiEx.statusCode) {
+                            10 -> "Android OAuth client (package + SHA-1) is not registered for this build yet. You can still save & restore encrypted-free .json backups directly to Drive via 'Save Backup File' below."
+                            16, 17 -> "No Google Account is signed in on this device/emulator. Sign in to Google in device Settings, or use 'Save Backup File' below."
+                            else -> "Google Play authorization error (${apiEx.statusCode}): ${apiEx.localizedMessage ?: "Unavailable"}"
+                        }
+                    } else {
+                        "Google Drive authorization unavailable: ${e.localizedMessage ?: "Check Google Play Services"}"
+                    }
+                }
+        }
+    }
+
+    val createBackupFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = viewModel.buildFullBackupJson()
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                    Toast.makeText(context, "CashBook backup file saved!", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Save failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val openBackupFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+                    if (json.isNotBlank()) {
+                        viewModel.importBackupJson(json) { ok ->
+                            Toast.makeText(
+                                context,
+                                if (ok) "Backup file restored & merged!" else "Invalid CashBook backup file.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "Selected file is empty.", Toast.LENGTH_SHORT).show()
+                    }
+                } catch (e: Exception) {
+                    Toast.makeText(context, "Restore failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -13183,6 +15036,322 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("Log Out")
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Google Drive Auto Backup Card (Runs Safely Alongside Firebase Cloud Sync)
+            item {
+                val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                val formattedLastDriveTime = remember(driveLastBackupTs) {
+                    if (driveLastBackupTs > 0L) {
+                        java.text.SimpleDateFormat("dd MMM yyyy, hh:mm a", java.util.Locale.getDefault())
+                            .format(java.util.Date(driveLastBackupTs))
+                    } else {
+                        "Not backed up yet"
+                    }
+                }
+                val formattedSize = remember(driveBackupSizeBytes) {
+                    when {
+                        driveBackupSizeBytes <= 0L -> ""
+                        driveBackupSizeBytes < 1024L -> "${driveBackupSizeBytes} B"
+                        else -> "${(driveBackupSizeBytes / 1024.0).let { String.format(java.util.Locale.getDefault(), "%.1f", it) }} KB"
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (driveLinked && !driveNeedsReauth) Color(0xFFF0FDF4) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (driveLinked && !driveNeedsReauth) Color(0xFFBBF7D0)
+                        else if (driveNeedsReauth) MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (driveLinked) GreenIn.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Backup,
+                                        contentDescription = androidx.compose.ui.res.stringResource(com.example.R.string.drive_backup_title),
+                                        tint = if (driveLinked) GreenIn else MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = androidx.compose.ui.res.stringResource(com.example.R.string.drive_backup_title),
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = androidx.compose.ui.res.stringResource(com.example.R.string.drive_backup_subtitle),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = when {
+                                    driveNeedsReauth -> MaterialTheme.colorScheme.error
+                                    driveLinked -> GreenIn
+                                    else -> Color(0xFF64748B)
+                                },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        driveNeedsReauth -> "RECONNECT"
+                                        driveLinked -> "CONNECTED"
+                                        else -> "OFF"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        if (driveLinked) {
+                            Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Google Account:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = driveAccountEmail.ifBlank { driveAccountName.ifBlank { "Google Drive Linked" } },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Last Drive Backup:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = if (formattedSize.isNotBlank()) "$formattedLastDriveTime • $formattedSize" else formattedLastDriveTime,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+
+                            if (driveLastStatus.isNotBlank()) {
+                                Text(
+                                    text = driveLastStatus,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (driveLastStatus.contains("Expired", ignoreCase = true) || driveLastStatus.contains("Failed", ignoreCase = true) || driveLastStatus.contains("Error", ignoreCase = true))
+                                        MaterialTheme.colorScheme.error else Color(0xFF15803D),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Auto-Backup Alongside Firebase", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "Automatically updates cashbook_backup.json in your private Google Drive folder after edits.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = driveAutoBackupEnabled,
+                                    onCheckedChange = { enabled ->
+                                        viewModel.setDriveAutoBackupEnabled(enabled)
+                                    },
+                                    modifier = Modifier.testTag("drive_auto_backup_switch")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (driveNeedsReauth) {
+                                            startGoogleDriveOAuth()
+                                        } else {
+                                            viewModel.triggerDriveSync { msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    },
+                                    enabled = !isDriveSyncing && (isOnline || driveNeedsReauth),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("drive_backup_now_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (driveNeedsReauth) MaterialTheme.colorScheme.error else GreenIn
+                                    )
+                                ) {
+                                    if (isDriveSyncing) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                    } else {
+                                        Icon(
+                                            imageVector = if (driveNeedsReauth) Icons.Default.Refresh else Icons.Default.CloudUpload,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (driveNeedsReauth)
+                                                androidx.compose.ui.res.stringResource(com.example.R.string.drive_reconnect_cta)
+                                            else
+                                                androidx.compose.ui.res.stringResource(com.example.R.string.drive_backup_now_cta),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = { showDriveRestoreConfirmDialog = true },
+                                    enabled = !isDriveSyncing && isOnline && !driveNeedsReauth,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("drive_restore_button"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Restore", maxLines = 1)
+                                }
+                            }
+
+                            TextButton(
+                                onClick = { showDriveDisconnectConfirmDialog = true },
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("drive_disconnect_button"),
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Disconnect Google Drive (keeps Firebase & local data)")
+                            }
+                        } else {
+                            Text(
+                                "Connect your Google Account to save an automatic private backup (cashbook_backup.json) in Google Drive alongside your Firebase Cloud sync. Your existing Firebase login and local books stay untouched.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            if (driveAuthErrorText.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = driveAuthErrorText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = startGoogleDriveOAuth,
+                                enabled = !isDriveSyncing,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("connect_google_drive_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
+                            ) {
+                                if (isDriveSyncing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Icon(Icons.Default.Backup, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        androidx.compose.ui.res.stringResource(com.example.R.string.drive_connect_cta),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.getDefault()).format(java.util.Date())
+                                    createBackupFileLauncher.launch("cashbook_backup_$stamp.json")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("save_backup_file_button"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    androidx.compose.ui.res.stringResource(com.example.R.string.drive_export_file_cta),
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    openBackupFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("import_backup_file_button"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    androidx.compose.ui.res.stringResource(com.example.R.string.drive_import_file_cta),
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -13745,6 +15914,66 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { showBackupRestoreDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showDriveRestoreConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showDriveRestoreConfirmDialog = false },
+            title = { Text("Restore from Google Drive?") },
+            text = {
+                Text(
+                    "This will download cashbook_backup.json from your Google Drive App Folder and merge any missing businesses, cashbooks, entries, and parties into this device.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDriveRestoreConfirmDialog = false
+                        viewModel.restoreFromGoogleDrive { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                ) {
+                    Text("Restore & Merge")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDriveRestoreConfirmDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showDriveDisconnectConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showDriveDisconnectConfirmDialog = false },
+            title = { Text("Disconnect Google Drive?") },
+            text = {
+                Text(
+                    "Automatic Google Drive backups will stop on this device. Your existing Firebase Cloud account, team workspaces, and local database will NOT be affected.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.disconnectGoogleDrive()
+                        showDriveDisconnectConfirmDialog = false
+                        Toast.makeText(context, "Google Drive disconnected.", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Disconnect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDriveDisconnectConfirmDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -18613,6 +20842,21 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                             Text("Cloud Account:", style = MaterialTheme.typography.bodySmall)
                             Text(userEmail, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                         }
+                        val driveLinkedSetting by viewModel.driveLinked.collectAsStateWithLifecycle()
+                        val driveEmailSetting by viewModel.driveAccountEmail.collectAsStateWithLifecycle()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Google Drive Backup:", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                text = if (driveLinkedSetting) driveEmailSetting.ifBlank { "Connected" } else "Not connected",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (driveLinkedSetting) GreenIn else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -20754,16 +22998,19 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                         }
                     }
 
+                    val driveLinkedProfile by viewModel.driveLinked.collectAsStateWithLifecycle()
+                    val driveEmailProfile by viewModel.driveAccountEmail.collectAsStateWithLifecycle()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Active OAuth Client ID:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Google Drive Backup:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = syncManager.getClientId().take(22) + "...",
+                            text = if (driveLinkedProfile) driveEmailProfile.ifBlank { "Connected" } else "Not connected",
                             style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (driveLinkedProfile) GreenIn else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -20786,7 +23033,7 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                     ) {
                         Icon(Icons.Default.CloudSync, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Cloud Sync Center")
+                        Text("Cloud Sync & Drive Backup Center")
                     }
 
                     OutlinedButton(

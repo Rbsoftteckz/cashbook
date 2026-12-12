@@ -9,7 +9,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -111,6 +116,11 @@ class GoogleDriveSyncManager(private val context: Context) {
             "755700558600-jl4pipc2klikiac22ivk8s3qvn0pjtc7.apps.googleusercontent.com"
         }
         const val REDIRECT_URI = "https://localhost/oauth2redirect"
+        val DRIVE_SCOPES: List<Scope> = listOf(
+            Scope("https://www.googleapis.com/auth/drive.appdata"),
+            Scope("https://www.googleapis.com/auth/userinfo.email"),
+            Scope("https://www.googleapis.com/auth/userinfo.profile")
+        )
     }
 
     fun getClientId(): String {
@@ -161,52 +171,123 @@ class GoogleDriveSyncManager(private val context: Context) {
 
     fun saveAccessToken(token: String, email: String = "", name: String = "", avatarUrl: String = "") {
         val editor = prefs.edit()
+            .putString("drive_access_token", token)
+            .putLong("drive_token_saved_time", System.currentTimeMillis())
+            .putBoolean("drive_linked", true)
+            .putBoolean("drive_needs_reauth", false)
             .putString("access_token", token)
             .putLong("token_saved_time", System.currentTimeMillis())
-        if (email.isNotBlank()) editor.putString("google_email", email)
-        if (name.isNotBlank()) editor.putString("google_name", name)
-        if (avatarUrl.isNotBlank()) editor.putString("google_avatar_url", avatarUrl)
+        if (!prefs.contains("drive_auto_backup_enabled")) {
+            editor.putBoolean("drive_auto_backup_enabled", true)
+        }
+        if (email.isNotBlank()) {
+            editor.putString("drive_account_email", email)
+            editor.putString("google_email", email)
+        }
+        if (name.isNotBlank()) {
+            editor.putString("drive_account_name", name)
+            editor.putString("google_name", name)
+        }
+        if (avatarUrl.isNotBlank()) {
+            editor.putString("drive_account_avatar", avatarUrl)
+            editor.putString("google_avatar_url", avatarUrl)
+        }
         editor.apply()
     }
 
     fun getAccessToken(): String? {
-        val token = prefs.getString("access_token", null)
-        val savedTime = prefs.getLong("token_saved_time", 0)
-        // Token expires after 1 hour (3600000 ms)
-        if (token != null && System.currentTimeMillis() - savedTime > 3600000) {
-            clearGoogleAuth()
+        val token = prefs.getString("drive_access_token", null)
+            ?: prefs.getString("access_token", null)
+            ?: return null
+        val savedTime = prefs.getLong("drive_token_saved_time", prefs.getLong("token_saved_time", 0L))
+        // Google OAuth access tokens expire after ~1 hour; refresh proactively at 55 minutes without wiping account metadata
+        if (System.currentTimeMillis() - savedTime > 3300000L) {
             return null
         }
         return token
     }
 
-    fun hasGoogleDriveToken(): Boolean = getAccessToken() != null
-    fun isGoogleDriveConnected(): Boolean = getAccessToken() != null
+    suspend fun trySilentRefreshDriveToken(): String? = suspendCancellableCoroutine { cont ->
+        try {
+            val request = AuthorizationRequest.builder()
+                .setRequestedScopes(DRIVE_SCOPES)
+                .build()
+            Identity.getAuthorizationClient(context)
+                .authorize(request)
+                .addOnSuccessListener { result ->
+                    if (!result.hasResolution() && !result.accessToken.isNullOrBlank()) {
+                        val freshToken = result.accessToken!!
+                        saveAccessToken(freshToken)
+                        if (cont.isActive) cont.resume(freshToken)
+                    } else {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(null)
+                }
+        } catch (e: Exception) {
+            Log.e("GoogleDriveSyncManager", "Silent Drive token refresh failed", e)
+            if (cont.isActive) cont.resume(null)
+        }
+    }
 
-    fun getGoogleEmail(): String = if (hasGoogleDriveToken()) prefs.getString("google_email", "") ?: "" else ""
-    fun getGoogleName(): String = if (hasGoogleDriveToken()) prefs.getString("google_name", "") ?: "" else ""
+    fun hasGoogleDriveToken(): Boolean = getAccessToken() != null
+    fun isGoogleDriveConnected(): Boolean = isDriveLinked()
+    fun isDriveLinked(): Boolean =
+        prefs.getBoolean("drive_linked", false) ||
+            hasGoogleDriveToken() ||
+            !prefs.getString("drive_account_email", "").isNullOrBlank()
+
+    fun isDriveAutoBackupEnabled(): Boolean = prefs.getBoolean("drive_auto_backup_enabled", true)
+
+    fun setDriveAutoBackupEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("drive_auto_backup_enabled", enabled).apply()
+    }
+
+    fun getDriveAccountEmail(): String =
+        prefs.getString("drive_account_email", null)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("google_email", "")
+            ?: ""
+
+    fun getDriveAccountName(): String =
+        prefs.getString("drive_account_name", null)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("google_name", "")
+            ?: ""
+
+    fun getDriveLastBackupTs(): Long = prefs.getLong("drive_last_backup_ts", 0L)
+    fun getDriveBackupSizeBytes(): Long = prefs.getLong("drive_backup_size_bytes", 0L)
+    fun getDriveLastStatus(): String = prefs.getString("drive_last_status", "") ?: ""
+    fun isDriveNeedsReauth(): Boolean = prefs.getBoolean("drive_needs_reauth", false)
+
+    fun getGoogleEmail(): String = if (isDriveLinked()) getDriveAccountEmail() else ""
+    fun getGoogleName(): String = if (isDriveLinked()) getDriveAccountName() else ""
 
     fun getEmail(): String {
-        val googleEmail = getGoogleEmail()
-        if (googleEmail.isNotBlank()) return googleEmail
+        // Primary CashBook / Firebase account ALWAYS takes precedence so connecting Google Drive never switches workspaces
         val userEmail = prefs.getString("user_email", "") ?: ""
         if (userEmail.isNotBlank()) return userEmail
         val oldEmail = prefs.getString("email", "") ?: ""
         if (oldEmail.isNotBlank()) return oldEmail
+        val googleEmail = getGoogleEmail()
+        if (googleEmail.isNotBlank()) return googleEmail
         return ""
     }
 
     fun getName(): String {
-        val googleName = getGoogleName()
-        if (googleName.isNotBlank()) return googleName
         val userName = prefs.getString("user_name", "") ?: ""
         if (userName.isNotBlank()) return userName
         val oldName = prefs.getString("name", "") ?: ""
         if (oldName.isNotBlank()) return oldName
+        val googleName = getGoogleName()
+        if (googleName.isNotBlank()) return googleName
         return ""
     }
 
-    fun getAvatarUrl(): String = prefs.getString("google_avatar_url", "") ?: ""
+    fun getAvatarUrl(): String =
+        prefs.getString("drive_account_avatar", null)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("google_avatar_url", "")
+            ?: ""
 
     fun getDeviceId(): String {
         var id = prefs.getString("device_id", "")
@@ -219,12 +300,27 @@ class GoogleDriveSyncManager(private val context: Context) {
 
     fun clearGoogleAuth() {
         prefs.edit()
+            .remove("drive_access_token")
+            .remove("drive_token_saved_time")
+            .remove("drive_linked")
+            .remove("drive_needs_reauth")
+            .remove("drive_account_email")
+            .remove("drive_account_name")
+            .remove("drive_account_avatar")
+            .remove("drive_last_backup_ts")
+            .remove("drive_backup_size_bytes")
+            .remove("drive_last_status")
+            .remove("drive_backup_file_id")
             .remove("access_token")
             .remove("google_email")
             .remove("google_name")
             .remove("google_avatar_url")
             .remove("token_saved_time")
             .apply()
+    }
+
+    fun disconnectGoogleDrive() {
+        clearGoogleAuth()
     }
 
     fun clearAuth() {
@@ -1488,6 +1584,14 @@ class GoogleDriveSyncManager(private val context: Context) {
             it.businessId in exportedBizIds || it.businessName.trim().lowercase() in exportedBizNames
         }
 
+        pruneTombstonesForActiveEntities(
+            businesses = ownedOrRelevantBusinesses,
+            books = books,
+            transactions = transactions,
+            parties = parties,
+            partyTransactions = partyTransactions
+        )
+
         val json = serializeDatabase(
             businesses = ownedOrRelevantBusinesses,
             books = books,
@@ -1613,7 +1717,7 @@ class GoogleDriveSyncManager(private val context: Context) {
             val localModifiedTs = prefs.getLong("local_db_last_modified_ts", 0L)
 
             if (!isPartialExport && root.has("tombstones")) {
-                importTombstonesJson(root.getJSONObject("tombstones"))
+                importTombstonesJson(root.getJSONObject("tombstones"), remoteTimestamp)
             }
 
             // Purge any locally remaining offline or tombstoned businesses before merge
@@ -2221,7 +2325,7 @@ class GoogleDriveSyncManager(private val context: Context) {
         return bizCount * 10 + booksCount * 5 + txCount * 15 + partiesCount * 10
     }
 
-    // --- Tombstone Tracking for Deletions (Timestamped, Account-Scoped & Cloud-Synced) ---
+    // --- Tombstone & Restoration Tracking (Timestamped, Account-Scoped & Cloud-Synced) ---
 
     private fun getTombstoneScopeKey(): String {
         val clean = getEmail().trim().lowercase().ifBlank { "default" }
@@ -2247,12 +2351,144 @@ class GoogleDriveSyncManager(private val context: Context) {
     private fun writeTombstoneMap(prefKey: String, map: Map<String, Long>) {
         val obj = JSONObject()
         map.forEach { (k, v) -> obj.put(k, v) }
-        prefs.edit().putString(prefKey, obj.toString()).apply()
+        prefs.edit().putString(prefKey, obj.toString()).commit()
+    }
+
+    private fun readTxTombstoneMap(scope: String): MutableMap<String, Long> {
+        val map = readTombstoneMap("tombstone_tx_map_$scope")
+        val legacyScoped = prefs.getStringSet("tombstone_tx_ts_$scope", emptySet()) ?: emptySet()
+        val legacyGlobal = prefs.getStringSet("tombstone_tx_timestamps", emptySet()) ?: emptySet()
+        val restoreMap = readTombstoneMap("restored_tx_map_$scope")
+        var migrated = false
+        for (tsStr in legacyScoped + legacyGlobal) {
+            if (tsStr.isNotBlank() && !map.containsKey(tsStr)) {
+                val restoredAt = restoreMap[tsStr] ?: 0L
+                if (restoredAt < 1L) {
+                    map[tsStr] = 1L
+                    migrated = true
+                }
+            }
+        }
+        if (migrated) writeTombstoneMap("tombstone_tx_map_$scope", map)
+        return map
+    }
+
+    private fun readPtxTombstoneMap(scope: String): MutableMap<String, Long> {
+        val map = readTombstoneMap("tombstone_ptx_map_$scope")
+        val legacyScoped = prefs.getStringSet("tombstone_ptx_ts_$scope", emptySet()) ?: emptySet()
+        val legacyGlobal = prefs.getStringSet("tombstone_ptx_timestamps", emptySet()) ?: emptySet()
+        val restoreMap = readTombstoneMap("restored_ptx_map_$scope")
+        var migrated = false
+        for (tsStr in legacyScoped + legacyGlobal) {
+            if (tsStr.isNotBlank() && !map.containsKey(tsStr)) {
+                val restoredAt = restoreMap[tsStr] ?: 0L
+                if (restoredAt < 1L) {
+                    map[tsStr] = 1L
+                    migrated = true
+                }
+            }
+        }
+        if (migrated) writeTombstoneMap("tombstone_ptx_map_$scope", map)
+        return map
+    }
+
+    private fun pruneTombstonesForActiveEntities(
+        businesses: List<Business>,
+        books: List<Book>,
+        transactions: List<Transaction>,
+        parties: List<Party>,
+        partyTransactions: List<PartyTransaction>
+    ) {
+        val scope = getTombstoneScopeKey()
+
+        val txMap = readTxTombstoneMap(scope)
+        val txRestored = readTombstoneMap("restored_tx_map_$scope")
+        var txChanged = false
+        transactions.forEach { tx ->
+            val key = tx.timestamp.toString()
+            val delAt = txMap[key] ?: 0L
+            val resAt = txRestored[key] ?: 0L
+            if (delAt > 0L && (!tx.isSynced || resAt >= delAt)) {
+                txMap.remove(key)
+                txChanged = true
+            }
+        }
+        if (txChanged) {
+            writeTombstoneMap("tombstone_tx_map_$scope", txMap)
+            val legacyScoped = prefs.getStringSet("tombstone_tx_ts_$scope", emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (legacyScoped.retainAll(txMap.keys)) {
+                prefs.edit().putStringSet("tombstone_tx_ts_$scope", legacyScoped).commit()
+            }
+        }
+
+        val ptxMap = readPtxTombstoneMap(scope)
+        val ptxRestored = readTombstoneMap("restored_ptx_map_$scope")
+        var ptxChanged = false
+        partyTransactions.forEach { ptx ->
+            val key = ptx.timestamp.toString()
+            val delAt = ptxMap[key] ?: 0L
+            val resAt = ptxRestored[key] ?: 0L
+            if (delAt > 0L && (!ptx.isSynced || resAt >= delAt)) {
+                ptxMap.remove(key)
+                ptxChanged = true
+            }
+        }
+        if (ptxChanged) {
+            writeTombstoneMap("tombstone_ptx_map_$scope", ptxMap)
+            val legacyScoped = prefs.getStringSet("tombstone_ptx_ts_$scope", emptySet())?.toMutableSet() ?: mutableSetOf()
+            if (legacyScoped.retainAll(ptxMap.keys)) {
+                prefs.edit().putStringSet("tombstone_ptx_ts_$scope", legacyScoped).commit()
+            }
+        }
+
+        val bizMap = readTombstoneMap("tombstone_biz_map_$scope")
+        val bizRestored = readTombstoneMap("restored_biz_map_$scope")
+        var bizChanged = false
+        businesses.forEach { biz ->
+            val key = biz.name.trim().lowercase()
+            val delAt = bizMap[key] ?: 0L
+            val resAt = bizRestored[key] ?: 0L
+            if (delAt > 0L && (!biz.isSynced || resAt >= delAt || biz.createdAt > delAt)) {
+                bizMap.remove(key)
+                bizChanged = true
+            }
+        }
+        if (bizChanged) writeTombstoneMap("tombstone_biz_map_$scope", bizMap)
+
+        val bookMap = readTombstoneMap("tombstone_book_map_$scope")
+        val bookRestored = readTombstoneMap("restored_book_map_$scope")
+        var bookChanged = false
+        books.forEach { bk ->
+            val clean = bk.name.trim().lowercase()
+            val key = "${bk.businessId}:$clean"
+            val delAt = bookMap[key] ?: 0L
+            val resAt = maxOf(bookRestored[key] ?: 0L, bookRestored["name:$clean"] ?: 0L)
+            if (delAt > 0L && (!bk.isSynced || resAt >= delAt || bk.createdAt > delAt)) {
+                bookMap.remove(key)
+                bookChanged = true
+            }
+        }
+        if (bookChanged) writeTombstoneMap("tombstone_book_map_$scope", bookMap)
+
+        val partyMap = readTombstoneMap("tombstone_party_map_$scope")
+        val partyRestored = readTombstoneMap("restored_party_map_$scope")
+        var partyChanged = false
+        parties.forEach { p ->
+            val key = p.name.trim().lowercase()
+            val delAt = partyMap[key] ?: 0L
+            val resAt = partyRestored[key] ?: 0L
+            if (delAt > 0L && (resAt >= delAt || p.createdAt > delAt)) {
+                partyMap.remove(key)
+                partyChanged = true
+            }
+        }
+        if (partyChanged) writeTombstoneMap("tombstone_party_map_$scope", partyMap)
     }
 
     private fun exportTombstonesJson(): JSONObject {
         val scope = getTombstoneScopeKey()
         val obj = JSONObject()
+
         val bizMapObj = JSONObject()
         readTombstoneMap("tombstone_biz_map_$scope").forEach { (k, v) -> bizMapObj.put(k, v) }
         obj.put("deleted_businesses", bizMapObj)
@@ -2269,27 +2505,91 @@ class GoogleDriveSyncManager(private val context: Context) {
         readTombstoneMap("tombstone_team_map_$scope").forEach { (k, v) -> teamMapObj.put(k, v) }
         obj.put("deleted_team_emails", teamMapObj)
 
+        val txMap = readTxTombstoneMap(scope)
+        val txMapObj = JSONObject()
         val txArr = JSONArray()
-        (prefs.getStringSet("tombstone_tx_ts_$scope", emptySet()) ?: emptySet()).forEach { txArr.put(it) }
+        txMap.forEach { (k, v) ->
+            txMapObj.put(k, v)
+            txArr.put(k)
+        }
+        obj.put("deleted_transactions_map", txMapObj)
         obj.put("deleted_transactions", txArr)
 
+        val ptxMap = readPtxTombstoneMap(scope)
+        val ptxMapObj = JSONObject()
         val ptxArr = JSONArray()
-        (prefs.getStringSet("tombstone_ptx_ts_$scope", emptySet()) ?: emptySet()).forEach { ptxArr.put(it) }
+        ptxMap.forEach { (k, v) ->
+            ptxMapObj.put(k, v)
+            ptxArr.put(k)
+        }
+        obj.put("deleted_party_transactions_map", ptxMapObj)
         obj.put("deleted_party_transactions", ptxArr)
+
+        val restorationsObj = JSONObject()
+        fun mapToJson(prefKey: String): JSONObject = JSONObject().apply {
+            readTombstoneMap(prefKey).forEach { (k, v) -> put(k, v) }
+        }
+        restorationsObj.put("biz", mapToJson("restored_biz_map_$scope"))
+        restorationsObj.put("book", mapToJson("restored_book_map_$scope"))
+        restorationsObj.put("party", mapToJson("restored_party_map_$scope"))
+        restorationsObj.put("tx", mapToJson("restored_tx_map_$scope"))
+        restorationsObj.put("ptx", mapToJson("restored_ptx_map_$scope"))
+        obj.put("restorations", restorationsObj)
 
         return obj
     }
 
-    private fun importTombstonesJson(tObj: JSONObject) {
+    private fun importTombstonesJson(tObj: JSONObject, remoteDocTs: Long = 0L) {
         val scope = getTombstoneScopeKey()
-        fun mergeMap(jsonKey: String, prefKey: String) {
+
+        // 1. Merge restorations first so restored items beat older deletions from cloud/other devices
+        val remoteRestorations = tObj.optJSONObject("restorations")
+        fun mergeRestorations(jsonKey: String, restorePrefKey: String, deletePrefKey: String) {
+            val localRestoreMap = readTombstoneMap(restorePrefKey)
+            val remoteResObj = remoteRestorations?.optJSONObject(jsonKey)
+            var restoreChanged = false
+            if (remoteResObj != null) {
+                val keys = remoteResObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val rTs = remoteResObj.optLong(k, 0L)
+                    if (rTs > (localRestoreMap[k] ?: 0L)) {
+                        localRestoreMap[k] = rTs
+                        restoreChanged = true
+                    }
+                }
+            }
+            if (restoreChanged) writeTombstoneMap(restorePrefKey, localRestoreMap)
+
+            // Prune any local delete tombstones beaten by restorations
+            val deleteMap = readTombstoneMap(deletePrefKey)
+            var deleteChanged = false
+            localRestoreMap.forEach { (k, resAt) ->
+                val delAt = deleteMap[k]
+                if (delAt != null && resAt >= delAt) {
+                    deleteMap.remove(k)
+                    deleteChanged = true
+                }
+            }
+            if (deleteChanged) writeTombstoneMap(deletePrefKey, deleteMap)
+        }
+        mergeRestorations("biz", "restored_biz_map_$scope", "tombstone_biz_map_$scope")
+        mergeRestorations("book", "restored_book_map_$scope", "tombstone_book_map_$scope")
+        mergeRestorations("party", "restored_party_map_$scope", "tombstone_party_map_$scope")
+        mergeRestorations("tx", "restored_tx_map_$scope", "tombstone_tx_map_$scope")
+        mergeRestorations("ptx", "restored_ptx_map_$scope", "tombstone_ptx_map_$scope")
+
+        fun mergeMap(jsonKey: String, prefKey: String, restorePrefKey: String? = null) {
             val remoteObj = tObj.optJSONObject(jsonKey) ?: return
             val localMap = readTombstoneMap(prefKey)
+            val restoreMap = if (restorePrefKey != null) readTombstoneMap(restorePrefKey) else emptyMap()
             var changed = false
             val keys = remoteObj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
                 val rTs = remoteObj.optLong(k, 0L)
+                val restoredAt = restoreMap[k] ?: 0L
+                if (rTs <= restoredAt) continue
                 val lTs = localMap[k] ?: 0L
                 if (rTs > lTs) {
                     localMap[k] = rTs
@@ -2298,79 +2598,171 @@ class GoogleDriveSyncManager(private val context: Context) {
             }
             if (changed) writeTombstoneMap(prefKey, localMap)
         }
-        mergeMap("deleted_businesses", "tombstone_biz_map_$scope")
-        mergeMap("deleted_books", "tombstone_book_map_$scope")
-        mergeMap("deleted_parties", "tombstone_party_map_$scope")
-        mergeMap("deleted_team_emails", "tombstone_team_map_$scope")
+        mergeMap("deleted_businesses", "tombstone_biz_map_$scope", "restored_biz_map_$scope")
+        mergeMap("deleted_books", "tombstone_book_map_$scope", "restored_book_map_$scope")
+        mergeMap("deleted_parties", "tombstone_party_map_$scope", "restored_party_map_$scope")
+        mergeMap("deleted_team_emails", "tombstone_team_map_$scope", null)
 
+        // Transactions: prefer timestamped deleted_transactions_map, fallback to legacy deleted_transactions array
+        val txDeleteMap = readTxTombstoneMap(scope)
+        val txRestoreMap = readTombstoneMap("restored_tx_map_$scope")
+        val legacyFallbackTs = if (remoteDocTs > 0L) remoteDocTs else 1L
+        var txChanged = false
+        tObj.optJSONObject("deleted_transactions_map")?.let { remoteMap ->
+            val keys = remoteMap.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val rTs = remoteMap.optLong(k, legacyFallbackTs)
+                val restoredAt = txRestoreMap[k] ?: 0L
+                if (rTs > restoredAt && rTs > (txDeleteMap[k] ?: 0L)) {
+                    txDeleteMap[k] = rTs
+                    txChanged = true
+                }
+            }
+        }
         tObj.optJSONArray("deleted_transactions")?.let { arr ->
-            val set = prefs.getStringSet("tombstone_tx_ts_$scope", emptySet())?.toMutableSet() ?: mutableSetOf()
-            for (i in 0 until arr.length()) set.add(arr.optString(i, ""))
-            set.remove("")
-            prefs.edit().putStringSet("tombstone_tx_ts_$scope", set).apply()
+            val remoteHasMap = tObj.has("deleted_transactions_map")
+            for (i in 0 until arr.length()) {
+                val k = arr.optString(i, "")
+                if (k.isBlank()) continue
+                if (remoteHasMap && tObj.optJSONObject("deleted_transactions_map")?.has(k) == true) continue
+                val restoredAt = txRestoreMap[k] ?: 0L
+                if (legacyFallbackTs > restoredAt && legacyFallbackTs > (txDeleteMap[k] ?: 0L)) {
+                    txDeleteMap[k] = legacyFallbackTs
+                    txChanged = true
+                }
+            }
+        }
+        if (txChanged) {
+            writeTombstoneMap("tombstone_tx_map_$scope", txDeleteMap)
+            prefs.edit().putStringSet("tombstone_tx_ts_$scope", txDeleteMap.keys.toSet()).commit()
+        }
+
+        // Party Transactions: prefer timestamped deleted_party_transactions_map, fallback to legacy array
+        val ptxDeleteMap = readPtxTombstoneMap(scope)
+        val ptxRestoreMap = readTombstoneMap("restored_ptx_map_$scope")
+        var ptxChanged = false
+        tObj.optJSONObject("deleted_party_transactions_map")?.let { remoteMap ->
+            val keys = remoteMap.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val rTs = remoteMap.optLong(k, legacyFallbackTs)
+                val restoredAt = ptxRestoreMap[k] ?: 0L
+                if (rTs > restoredAt && rTs > (ptxDeleteMap[k] ?: 0L)) {
+                    ptxDeleteMap[k] = rTs
+                    ptxChanged = true
+                }
+            }
         }
         tObj.optJSONArray("deleted_party_transactions")?.let { arr ->
-            val set = prefs.getStringSet("tombstone_ptx_ts_$scope", emptySet())?.toMutableSet() ?: mutableSetOf()
-            for (i in 0 until arr.length()) set.add(arr.optString(i, ""))
-            set.remove("")
-            prefs.edit().putStringSet("tombstone_ptx_ts_$scope", set).apply()
+            val remoteHasMap = tObj.has("deleted_party_transactions_map")
+            for (i in 0 until arr.length()) {
+                val k = arr.optString(i, "")
+                if (k.isBlank()) continue
+                if (remoteHasMap && tObj.optJSONObject("deleted_party_transactions_map")?.has(k) == true) continue
+                val restoredAt = ptxRestoreMap[k] ?: 0L
+                if (legacyFallbackTs > restoredAt && legacyFallbackTs > (ptxDeleteMap[k] ?: 0L)) {
+                    ptxDeleteMap[k] = legacyFallbackTs
+                    ptxChanged = true
+                }
+            }
+        }
+        if (ptxChanged) {
+            writeTombstoneMap("tombstone_ptx_map_$scope", ptxDeleteMap)
+            prefs.edit().putStringSet("tombstone_ptx_ts_$scope", ptxDeleteMap.keys.toSet()).commit()
         }
     }
 
     fun recordDeletedTransaction(timestamp: Long) {
         val scope = getTombstoneScopeKey()
+        val key = timestamp.toString()
+        val now = System.currentTimeMillis()
+        val map = readTxTombstoneMap(scope)
+        map[key] = now
+        writeTombstoneMap("tombstone_tx_map_$scope", map)
         val set = prefs.getStringSet("tombstone_tx_ts_$scope", emptySet())?.toMutableSet() ?: mutableSetOf()
-        set.add(timestamp.toString())
-        prefs.edit().putStringSet("tombstone_tx_ts_$scope", set).apply()
+        set.add(key)
+        prefs.edit().putStringSet("tombstone_tx_ts_$scope", set).commit()
         markLocalDbModified()
     }
 
     fun removeTransactionFromTombstones(timestamp: Long) {
         val scope = getTombstoneScopeKey()
+        val key = timestamp.toString()
+        val now = System.currentTimeMillis()
+
+        val restoreMap = readTombstoneMap("restored_tx_map_$scope")
+        restoreMap[key] = now
+        writeTombstoneMap("restored_tx_map_$scope", restoreMap)
+
+        val delMap = readTxTombstoneMap(scope)
+        if (delMap.remove(key) != null) {
+            writeTombstoneMap("tombstone_tx_map_$scope", delMap)
+        }
         val set = prefs.getStringSet("tombstone_tx_ts_$scope", emptySet())?.toMutableSet() ?: mutableSetOf()
-        if (set.remove(timestamp.toString())) {
-            prefs.edit().putStringSet("tombstone_tx_ts_$scope", set).apply()
+        if (set.remove(key)) {
+            prefs.edit().putStringSet("tombstone_tx_ts_$scope", set).commit()
         }
         val legacy = prefs.getStringSet("tombstone_tx_timestamps", emptySet())?.toMutableSet() ?: mutableSetOf()
-        if (legacy.remove(timestamp.toString())) {
-            prefs.edit().putStringSet("tombstone_tx_timestamps", legacy).apply()
+        if (legacy.remove(key)) {
+            prefs.edit().putStringSet("tombstone_tx_timestamps", legacy).commit()
         }
     }
 
     fun isTransactionDeleted(timestamp: Long): Boolean {
         val scope = getTombstoneScopeKey()
-        val scoped = prefs.getStringSet("tombstone_tx_ts_$scope", emptySet())
-        if (scoped?.contains(timestamp.toString()) == true) return true
-        val legacy = prefs.getStringSet("tombstone_tx_timestamps", emptySet())
-        return legacy?.contains(timestamp.toString()) == true
+        val key = timestamp.toString()
+        val map = readTxTombstoneMap(scope)
+        val delAt = map[key] ?: return false
+        val restoreMap = readTombstoneMap("restored_tx_map_$scope")
+        val restoredAt = restoreMap[key] ?: 0L
+        return delAt > restoredAt
     }
 
     fun recordDeletedPartyTransaction(timestamp: Long) {
         val scope = getTombstoneScopeKey()
+        val key = timestamp.toString()
+        val now = System.currentTimeMillis()
+        val map = readPtxTombstoneMap(scope)
+        map[key] = now
+        writeTombstoneMap("tombstone_ptx_map_$scope", map)
         val set = prefs.getStringSet("tombstone_ptx_ts_$scope", emptySet())?.toMutableSet() ?: mutableSetOf()
-        set.add(timestamp.toString())
-        prefs.edit().putStringSet("tombstone_ptx_ts_$scope", set).apply()
+        set.add(key)
+        prefs.edit().putStringSet("tombstone_ptx_ts_$scope", set).commit()
         markLocalDbModified()
     }
 
     fun removePartyTransactionFromTombstones(timestamp: Long) {
         val scope = getTombstoneScopeKey()
+        val key = timestamp.toString()
+        val now = System.currentTimeMillis()
+
+        val restoreMap = readTombstoneMap("restored_ptx_map_$scope")
+        restoreMap[key] = now
+        writeTombstoneMap("restored_ptx_map_$scope", restoreMap)
+
+        val delMap = readPtxTombstoneMap(scope)
+        if (delMap.remove(key) != null) {
+            writeTombstoneMap("tombstone_ptx_map_$scope", delMap)
+        }
         val set = prefs.getStringSet("tombstone_ptx_ts_$scope", emptySet())?.toMutableSet() ?: mutableSetOf()
-        if (set.remove(timestamp.toString())) {
-            prefs.edit().putStringSet("tombstone_ptx_ts_$scope", set).apply()
+        if (set.remove(key)) {
+            prefs.edit().putStringSet("tombstone_ptx_ts_$scope", set).commit()
         }
         val legacy = prefs.getStringSet("tombstone_ptx_timestamps", emptySet())?.toMutableSet() ?: mutableSetOf()
-        if (legacy.remove(timestamp.toString())) {
-            prefs.edit().putStringSet("tombstone_ptx_timestamps", legacy).apply()
+        if (legacy.remove(key)) {
+            prefs.edit().putStringSet("tombstone_ptx_timestamps", legacy).commit()
         }
     }
 
     fun isPartyTransactionDeleted(timestamp: Long): Boolean {
         val scope = getTombstoneScopeKey()
-        val scoped = prefs.getStringSet("tombstone_ptx_ts_$scope", emptySet())
-        if (scoped?.contains(timestamp.toString()) == true) return true
-        val legacy = prefs.getStringSet("tombstone_ptx_timestamps", emptySet())
-        return legacy?.contains(timestamp.toString()) == true
+        val key = timestamp.toString()
+        val map = readPtxTombstoneMap(scope)
+        val delAt = map[key] ?: return false
+        val restoreMap = readTombstoneMap("restored_ptx_map_$scope")
+        val restoredAt = restoreMap[key] ?: 0L
+        return delAt > restoredAt
     }
 
     fun recordDeletedParty(name: String) {
@@ -2387,6 +2779,10 @@ class GoogleDriveSyncManager(private val context: Context) {
     fun removePartyFromTombstones(name: String) {
         val cleanName = name.trim().lowercase()
         val scope = getTombstoneScopeKey()
+        val restoreMap = readTombstoneMap("restored_party_map_$scope")
+        restoreMap[cleanName] = System.currentTimeMillis()
+        writeTombstoneMap("restored_party_map_$scope", restoreMap)
+
         val map = readTombstoneMap("tombstone_party_map_$scope")
         if (map.remove(cleanName) != null) {
             writeTombstoneMap("tombstone_party_map_$scope", map)
@@ -2397,7 +2793,10 @@ class GoogleDriveSyncManager(private val context: Context) {
         val cleanName = name.trim().lowercase()
         val scope = getTombstoneScopeKey()
         val map = readTombstoneMap("tombstone_party_map_$scope")
-        return map.containsKey(cleanName)
+        val delAt = map[cleanName] ?: return false
+        val restoreMap = readTombstoneMap("restored_party_map_$scope")
+        val restoredAt = restoreMap[cleanName] ?: 0L
+        return delAt > restoredAt
     }
 
     fun recordDeletedBook(bizId: Int, name: String) {
@@ -2410,8 +2809,16 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     fun removeBookFromTombstones(bizId: Int, name: String) {
-        val key = "$bizId:${name.trim().lowercase()}"
+        val clean = name.trim().lowercase()
+        val key = "$bizId:$clean"
         val scope = getTombstoneScopeKey()
+        val now = System.currentTimeMillis()
+
+        val restoreMap = readTombstoneMap("restored_book_map_$scope")
+        restoreMap[key] = now
+        restoreMap["name:$clean"] = now
+        writeTombstoneMap("restored_book_map_$scope", restoreMap)
+
         val map = readTombstoneMap("tombstone_book_map_$scope")
         if (map.remove(key) != null) {
             writeTombstoneMap("tombstone_book_map_$scope", map)
@@ -2419,10 +2826,14 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     fun isBookDeleted(bizId: Int, name: String): Boolean {
-        val key = "$bizId:${name.trim().lowercase()}"
+        val clean = name.trim().lowercase()
+        val key = "$bizId:$clean"
         val scope = getTombstoneScopeKey()
         val map = readTombstoneMap("tombstone_book_map_$scope")
-        return map.containsKey(key)
+        val delAt = map[key] ?: return false
+        val restoreMap = readTombstoneMap("restored_book_map_$scope")
+        val restoredAt = maxOf(restoreMap[key] ?: 0L, restoreMap["name:$clean"] ?: 0L)
+        return delAt > restoredAt
     }
 
     fun recordDeletedBusiness(name: String, ownerEmail: String = "") {
@@ -2446,6 +2857,12 @@ class GoogleDriveSyncManager(private val context: Context) {
     fun removeBusinessFromTombstones(name: String) {
         val cleanName = name.trim().lowercase()
         val scope = getTombstoneScopeKey()
+        val now = System.currentTimeMillis()
+
+        val restoreMap = readTombstoneMap("restored_biz_map_$scope")
+        restoreMap[cleanName] = now
+        writeTombstoneMap("restored_biz_map_$scope", restoreMap)
+
         val map = readTombstoneMap("tombstone_biz_map_$scope")
         if (map.remove(cleanName) != null) {
             writeTombstoneMap("tombstone_biz_map_$scope", map)
@@ -2456,21 +2873,24 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
         val legacy = prefs.getStringSet("tombstone_biz_names", emptySet())?.toMutableSet() ?: mutableSetOf()
         if (legacy.remove(cleanName)) {
-            prefs.edit().putStringSet("tombstone_biz_names", legacy).apply()
+            prefs.edit().putStringSet("tombstone_biz_names", legacy).commit()
         }
     }
 
     fun isBusinessDeleted(name: String, itemCreatedAt: Long = 0L): Boolean {
         val cleanName = name.trim().lowercase()
         val scope = getTombstoneScopeKey()
+        val restoreMap = readTombstoneMap("restored_biz_map_$scope")
+        val restoredAt = restoreMap[cleanName] ?: 0L
+
         val scopedMap = readTombstoneMap("tombstone_biz_map_$scope")
         val deletedAt = scopedMap[cleanName]
-        if (deletedAt != null && (itemCreatedAt <= 0L || deletedAt >= itemCreatedAt)) {
+        if (deletedAt != null && deletedAt > restoredAt && (itemCreatedAt <= 0L || deletedAt >= itemCreatedAt)) {
             return true
         }
         val offlineMap = readTombstoneMap("tombstone_offline_biz_map")
         val offlineDeletedAt = offlineMap[cleanName]
-        if (offlineDeletedAt != null && (itemCreatedAt <= 0L || offlineDeletedAt >= itemCreatedAt)) {
+        if (offlineDeletedAt != null && offlineDeletedAt > restoredAt && (itemCreatedAt <= 0L || offlineDeletedAt >= itemCreatedAt)) {
             return true
         }
         return false
@@ -3084,12 +3504,48 @@ class GoogleDriveSyncManager(private val context: Context) {
             )
         }
 
-        // Import owner tombstones for deleted books/transactions so deleted entries vanish cleanly
+        // Import owner tombstones & restorations for deleted/restored transactions cleanly
+        val scopeKey = getTombstoneScopeKey()
         val ownerTombstones = ownerRoot.optJSONObject("tombstones")
-        val ownerDeletedTxTs = mutableSetOf<String>()
-        ownerTombstones?.optJSONArray("deleted_transactions")?.let { arr ->
-            for (i in 0 until arr.length()) ownerDeletedTxTs.add(arr.optString(i, ""))
+        val ownerDocTimestamp = ownerRoot.optLong("timestamp", 1L).let { if (it > 0L) it else 1L }
+        val localRestoredTxMap = readTombstoneMap("restored_tx_map_$scopeKey")
+        ownerTombstones?.optJSONObject("restorations")?.optJSONObject("tx")?.let { rObj ->
+            val keys = rObj.keys()
+            var changed = false
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val rTs = rObj.optLong(k, 0L)
+                if (rTs > (localRestoredTxMap[k] ?: 0L)) {
+                    localRestoredTxMap[k] = rTs
+                    changed = true
+                }
+            }
+            if (changed) writeTombstoneMap("restored_tx_map_$scopeKey", localRestoredTxMap)
         }
+
+        val ownerDeletedTxMap = mutableMapOf<String, Long>()
+        ownerTombstones?.optJSONObject("deleted_transactions_map")?.let { mObj ->
+            val keys = mObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val dTs = mObj.optLong(k, ownerDocTimestamp)
+                if (dTs > (localRestoredTxMap[k] ?: 0L)) {
+                    ownerDeletedTxMap[k] = dTs
+                }
+            }
+        }
+        ownerTombstones?.optJSONArray("deleted_transactions")?.let { arr ->
+            val hasMap = ownerTombstones.has("deleted_transactions_map")
+            for (i in 0 until arr.length()) {
+                val k = arr.optString(i, "")
+                if (k.isBlank()) continue
+                if (hasMap && ownerTombstones.optJSONObject("deleted_transactions_map")?.has(k) == true) continue
+                if (ownerDocTimestamp > (localRestoredTxMap[k] ?: 0L)) {
+                    ownerDeletedTxMap[k] = maxOf(ownerDeletedTxMap[k] ?: 0L, ownerDocTimestamp)
+                }
+            }
+        }
+        val ownerDeletedTxTs = ownerDeletedTxMap.keys
 
         val ownerBooksArr = ownerRoot.optJSONArray("books") ?: JSONArray()
         val ownerTxArr = ownerRoot.optJSONArray("transactions") ?: JSONArray()
@@ -3344,7 +3800,30 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             for (lt in unsyncedLocalTxs) {
                 val targetOwnerBookId = localBookIdToOwnerOldId[lt.bookId] ?: continue
-                if (ownerDeletedTxTs.contains(lt.timestamp.toString())) continue
+                val tsKey = lt.timestamp.toString()
+                val restoredAt = localRestoredTxMap[tsKey] ?: 0L
+                val ownerDeletedAt = ownerDeletedTxMap[tsKey] ?: 0L
+                if (ownerDeletedTxTs.contains(tsKey) && restoredAt < ownerDeletedAt) continue
+                if (restoredAt > 0L && ownerTombstones != null) {
+                    ownerTombstones.optJSONObject("deleted_transactions_map")?.remove(tsKey)
+                    ownerTombstones.optJSONArray("deleted_transactions")?.let { arr ->
+                        val cleaned = JSONArray()
+                        for (idx in 0 until arr.length()) {
+                            val v = arr.optString(idx, "")
+                            if (v.isNotBlank() && v != tsKey) cleaned.put(v)
+                        }
+                        ownerTombstones.put("deleted_transactions", cleaned)
+                    }
+                    val resObj = ownerTombstones.optJSONObject("restorations") ?: JSONObject().also {
+                        ownerTombstones.put("restorations", it)
+                    }
+                    val resTxObj = resObj.optJSONObject("tx") ?: JSONObject().also {
+                        resObj.put("tx", it)
+                    }
+                    resTxObj.put(tsKey, restoredAt)
+                    ownerRoot.put("tombstones", ownerTombstones)
+                    ownerDocModified = true
+                }
                 val key = "$targetOwnerBookId:${lt.timestamp}"
                 if (!existingOwnerTxKeys.contains(key)) {
                     maxRemoteTxId += 1
@@ -3768,36 +4247,74 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
     }
 
-    suspend fun syncWithGoogleDrive(dao: LedgerDao): String = withContext(Dispatchers.IO) {
-        val token = getAccessToken() ?: return@withContext "Offline (No Google Account connected)"
+    suspend fun syncWithGoogleDrive(
+        dao: LedgerDao,
+        allowRestore: Boolean = !isUserLoggedIn()
+    ): String = withContext(Dispatchers.IO) {
+        var token = getAccessToken() ?: trySilentRefreshDriveToken()
+        if (token == null) {
+            if (isDriveLinked()) {
+                val msg = "Drive session expired — tap Reconnect Drive"
+                prefs.edit()
+                    .putBoolean("drive_needs_reauth", true)
+                    .putString("drive_last_status", msg)
+                    .apply()
+                return@withContext msg
+            }
+            return@withContext "Google Drive not connected"
+        }
 
         try {
-            // 1. Fetch Google User Profile Information (to sync name/email in drawer)
+            // 1. Fetch Google Drive account info without altering CashBook/Firebase session
             fetchUserProfile(token)
 
-            // 2. Search for existing backup on Google Drive
+            // 2. Search for existing backup on Google Drive appDataFolder
             val searchUrl = "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name='cashbook_backup.json'&fields=files(id,name,modifiedTime)"
-            val searchRequest = Request.Builder()
-                .url(searchUrl)
-                .addHeader("Authorization", "Bearer $token")
-                .get()
-                .build()
-
-            var fileId: String? = null
-            client.newCall(searchRequest).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string()
-                    if (body != null) {
-                        val root = JSONObject(body)
-                        val files = root.getJSONArray("files")
-                        if (files.length() > 0) {
-                            fileId = files.getJSONObject(0).getString("id")
+            fun findBackupFile(activeToken: String): Pair<Int, String?> {
+                val searchRequest = Request.Builder()
+                    .url(searchUrl)
+                    .addHeader("Authorization", "Bearer $activeToken")
+                    .get()
+                    .build()
+                client.newCall(searchRequest).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val body = response.body?.string()
+                        if (body != null) {
+                            val root = JSONObject(body)
+                            val files = root.getJSONArray("files")
+                            if (files.length() > 0) {
+                                return Pair(200, files.getJSONObject(0).getString("id"))
+                            }
                         }
+                        return Pair(200, null)
                     }
-                } else if (response.code == 401) {
-                    clearAuth()
-                    return@withContext "Token Expired"
+                    return Pair(response.code, null)
                 }
+            }
+
+            var (searchCode, fileId) = findBackupFile(token)
+            if (searchCode == 401) {
+                val refreshed = trySilentRefreshDriveToken()
+                if (refreshed != null) {
+                    token = refreshed
+                    val retry = findBackupFile(token)
+                    searchCode = retry.first
+                    fileId = retry.second
+                }
+            }
+            if (searchCode == 401) {
+                val msg = "Drive permission expired — tap Reconnect Drive"
+                prefs.edit()
+                    .remove("drive_access_token")
+                    .remove("access_token")
+                    .putBoolean("drive_needs_reauth", true)
+                    .putString("drive_last_status", msg)
+                    .apply()
+                return@withContext msg
+            } else if (searchCode !in 200..299) {
+                val msg = "Drive Search HTTP $searchCode"
+                prefs.edit().putString("drive_last_status", "🔴 $msg").apply()
+                return@withContext msg
             }
 
             // Query local DB state directly from SQLite
@@ -3809,44 +4326,80 @@ class GoogleDriveSyncManager(private val context: Context) {
             val isLocalEmpty = localTxs.isEmpty() && localPartyTxs.isEmpty() && localParties.isEmpty() &&
                                (localBooks.isEmpty() || (localBooks.size == 1 && localBooks[0].name == "Cashbook"))
 
-            if (fileId != null) {
-                // 3. Drive Backup Exists! Download
-                val downloadUrl = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
-                val downloadRequest = Request.Builder()
-                    .url(downloadUrl)
-                    .addHeader("Authorization", "Bearer $token")
-                    .get()
-                    .build()
+            val hasFirebaseSession = isUserLoggedIn() && isRealCloudAccount()
 
-                var cloudBackupStr: String? = null
-                client.newCall(downloadRequest).execute().use { response ->
-                    if (response.isSuccessful) {
-                        cloudBackupStr = response.body?.string()
+            if (fileId != null) {
+                var didRestore = false
+                if (allowRestore || isLocalEmpty) {
+                    val downloadUrl = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
+                    val downloadRequest = Request.Builder()
+                        .url(downloadUrl)
+                        .addHeader("Authorization", "Bearer $token")
+                        .get()
+                        .build()
+
+                    var cloudBackupStr: String? = null
+                    client.newCall(downloadRequest).execute().use { response ->
+                        if (response.isSuccessful) {
+                            cloudBackupStr = response.body?.string()
+                        }
+                    }
+
+                    if (!cloudBackupStr.isNullOrBlank()) {
+                        val remoteTs = extractJsonTimestamp(cloudBackupStr!!)
+                        val localModTs = prefs.getLong("local_db_last_modified_ts", 0L)
+                        if (allowRestore && (isLocalEmpty || remoteTs > localModTs || !hasFirebaseSession)) {
+                            didRestore = restoreDatabase(cloudBackupStr!!, dao)
+                        }
                     }
                 }
 
-                if (cloudBackupStr != null) {
-                    restoreDatabase(cloudBackupStr!!, dao)
-                    val (latestLocalJson, snapshot) = serializeDatabaseFromDaoWithSnapshot(dao)
-                    uploadToDrive(token, latestLocalJson, fileId!!)
-                    markSerializedSnapshotSynced(dao, snapshot)
-                    return@withContext "Synced: Merged and backed up to Google Drive."
-                } else {
-                    val (latestLocalJson, snapshot) = serializeDatabaseFromDaoWithSnapshot(dao)
-                    uploadToDrive(token, latestLocalJson, fileId!!)
-                    markSerializedSnapshotSynced(dao, snapshot)
-                    return@withContext "Synced: Backup saved to Google Drive."
-                }
-            } else {
-                // 4. Create new backup file on Google Drive
                 val (latestLocalJson, snapshot) = serializeDatabaseFromDaoWithSnapshot(dao)
-                createNewFileOnDrive(token, latestLocalJson)
-                markSerializedSnapshotSynced(dao, snapshot)
-                return@withContext "Synced: First-time cloud backup completed successfully!"
+                uploadToDrive(token, latestLocalJson, fileId!!)
+                if (!hasFirebaseSession) {
+                    markSerializedSnapshotSynced(dao, snapshot)
+                }
+
+                val nowTs = System.currentTimeMillis()
+                val sizeBytes = latestLocalJson.toByteArray(Charsets.UTF_8).size.toLong()
+                val statusMsg = if (didRestore) {
+                    "🟢 Restored & backed up to Google Drive"
+                } else {
+                    "🟢 Backed up to Google Drive"
+                }
+                prefs.edit()
+                    .putLong("drive_last_backup_ts", nowTs)
+                    .putLong("drive_backup_size_bytes", sizeBytes)
+                    .putString("drive_backup_file_id", fileId)
+                    .putBoolean("drive_needs_reauth", false)
+                    .putString("drive_last_status", statusMsg)
+                    .apply()
+                return@withContext statusMsg
+            } else {
+                // 4. Create new backup file on Google Drive appDataFolder
+                val (latestLocalJson, snapshot) = serializeDatabaseFromDaoWithSnapshot(dao)
+                val createdFileId = createNewFileOnDrive(token, latestLocalJson)
+                if (!hasFirebaseSession) {
+                    markSerializedSnapshotSynced(dao, snapshot)
+                }
+
+                val nowTs = System.currentTimeMillis()
+                val sizeBytes = latestLocalJson.toByteArray(Charsets.UTF_8).size.toLong()
+                val statusMsg = "🟢 First Google Drive backup completed"
+                prefs.edit()
+                    .putLong("drive_last_backup_ts", nowTs)
+                    .putLong("drive_backup_size_bytes", sizeBytes)
+                    .putString("drive_backup_file_id", createdFileId ?: "")
+                    .putBoolean("drive_needs_reauth", false)
+                    .putString("drive_last_status", statusMsg)
+                    .apply()
+                return@withContext statusMsg
             }
         } catch (e: Exception) {
             Log.e("GoogleDriveSyncManager", "Error synchronizing with Google Drive", e)
-            return@withContext "Sync Failed: ${e.message}"
+            val errMsg = "🔴 Drive Backup Failed: ${e.localizedMessage ?: "Network error"}"
+            prefs.edit().putString("drive_last_status", errMsg).apply()
+            return@withContext errMsg
         }
     }
 
@@ -3879,28 +4432,56 @@ class GoogleDriveSyncManager(private val context: Context) {
 
     suspend fun syncWithCloud(dao: LedgerDao): String = syncMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!isRealCloudAccount()) {
+            val hasFirebaseSession = isUserLoggedIn() && isRealCloudAccount()
+            val hasDriveAutoBackup = isDriveLinked() && isDriveAutoBackupEnabled()
+
+            if (!hasFirebaseSession && !hasDriveAutoBackup) {
                 return@withContext "Offline Local Mode — Saved in local SQLite database"
             }
 
-            if (isUserSignedIn()) {
-                return@withContext try {
+            var firebaseMessage: String? = null
+            if (hasFirebaseSession) {
+                firebaseMessage = try {
                     syncWithFirebaseCloud(dao)
                 } catch (e: Exception) {
                     "Firebase Sync Error: ${e.message}"
                 }
             }
 
-            if (hasGoogleDriveToken()) {
-                return@withContext try {
-                    syncWithGoogleDrive(dao)
-                } catch (e: Exception) {
-                    "Drive Sync Error: ${e.message}"
+            if (hasDriveAutoBackup) {
+                val now = System.currentTimeMillis()
+                val lastDriveTs = getDriveLastBackupTs()
+                val localModTs = prefs.getLong("local_db_last_modified_ts", 0L)
+                val lastSyncedTs = prefs.getLong("local_db_last_synced_ts", 0L)
+                val driveDue = lastDriveTs == 0L ||
+                    localModTs > lastDriveTs ||
+                    lastSyncedTs > lastDriveTs ||
+                    (now - lastDriveTs >= 10 * 60 * 1000L)
+
+                if (driveDue) {
+                    try {
+                        // When Firebase is active, Drive runs as a safe mirror backup (allowRestore = false)
+                        // so an older Drive file never overwrites/deletes live Firebase records.
+                        syncWithGoogleDrive(dao, allowRestore = !hasFirebaseSession)
+                    } catch (e: Exception) {
+                        Log.e("GoogleDriveSyncManager", "Auto Drive backup error", e)
+                        prefs.edit().putString("drive_last_status", "🔴 Drive Backup Error: ${e.localizedMessage ?: "Failed"}").apply()
+                    }
                 }
             }
 
-            return@withContext "Offline — Connect Cloud Account to enable Auto Sync"
+            if (firebaseMessage != null) {
+                return@withContext firebaseMessage
+            }
+
+            return@withContext getDriveLastStatus().ifBlank {
+                "🟢 Google Drive Auto Backup Active"
+            }
         }
+    }
+
+    fun fetchDriveUserProfile(token: String) {
+        fetchUserProfile(token)
     }
 
     private fun fetchUserProfile(token: String) {
@@ -3918,11 +4499,8 @@ class GoogleDriveSyncManager(private val context: Context) {
                         val email = obj.optString("email", "")
                         val name = obj.optString("name", "")
                         val picture = obj.optString("picture", "")
+                        // Store ONLY as Drive backup account metadata; NEVER call registerUser() so Firebase session is untouched.
                         saveAccessToken(token, email, name, picture)
-                        if (email.isNotBlank()) {
-                            val un = email.substringBefore("@")
-                            registerUser(if (name.isNotBlank()) name else un, email, un, "google_oauth_pass")
-                        }
                     }
                 }
             }
@@ -3949,7 +4527,7 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
     }
 
-    private fun createNewFileOnDrive(token: String, content: String) {
+    private fun createNewFileOnDrive(token: String, content: String): String? {
         // Step 1: Create metadata
         val metadataUrl = "https://www.googleapis.com/drive/v3/files"
         val metadataJson = JSONObject().apply {
@@ -3981,5 +4559,6 @@ class GoogleDriveSyncManager(private val context: Context) {
         if (fileId != null) {
             uploadToDrive(token, content, fileId!!)
         }
+        return fileId
     }
 }

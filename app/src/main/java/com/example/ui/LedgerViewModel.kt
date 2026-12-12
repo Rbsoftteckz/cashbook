@@ -91,6 +91,45 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val _isOnline = MutableStateFlow(true)
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
+    // Google Drive Auto Backup state (runs safely alongside Firebase sync without altering CashBook account identity)
+    private val _driveLinked = MutableStateFlow(syncManager.isDriveLinked())
+    val driveLinked: StateFlow<Boolean> = _driveLinked.asStateFlow()
+
+    private val _driveAccountEmail = MutableStateFlow(syncManager.getDriveAccountEmail())
+    val driveAccountEmail: StateFlow<String> = _driveAccountEmail.asStateFlow()
+
+    private val _driveAccountName = MutableStateFlow(syncManager.getDriveAccountName())
+    val driveAccountName: StateFlow<String> = _driveAccountName.asStateFlow()
+
+    private val _driveAutoBackupEnabled = MutableStateFlow(syncManager.isDriveAutoBackupEnabled())
+    val driveAutoBackupEnabled: StateFlow<Boolean> = _driveAutoBackupEnabled.asStateFlow()
+
+    private val _driveLastBackupTs = MutableStateFlow(syncManager.getDriveLastBackupTs())
+    val driveLastBackupTs: StateFlow<Long> = _driveLastBackupTs.asStateFlow()
+
+    private val _driveBackupSizeBytes = MutableStateFlow(syncManager.getDriveBackupSizeBytes())
+    val driveBackupSizeBytes: StateFlow<Long> = _driveBackupSizeBytes.asStateFlow()
+
+    private val _driveLastStatus = MutableStateFlow(syncManager.getDriveLastStatus())
+    val driveLastStatus: StateFlow<String> = _driveLastStatus.asStateFlow()
+
+    private val _driveNeedsReauth = MutableStateFlow(syncManager.isDriveNeedsReauth())
+    val driveNeedsReauth: StateFlow<Boolean> = _driveNeedsReauth.asStateFlow()
+
+    private val _isDriveSyncing = MutableStateFlow(false)
+    val isDriveSyncing: StateFlow<Boolean> = _isDriveSyncing.asStateFlow()
+
+    fun refreshDriveState() {
+        _driveLinked.value = syncManager.isDriveLinked()
+        _driveAccountEmail.value = syncManager.getDriveAccountEmail()
+        _driveAccountName.value = syncManager.getDriveAccountName()
+        _driveAutoBackupEnabled.value = syncManager.isDriveAutoBackupEnabled()
+        _driveLastBackupTs.value = syncManager.getDriveLastBackupTs()
+        _driveBackupSizeBytes.value = syncManager.getDriveBackupSizeBytes()
+        _driveLastStatus.value = syncManager.getDriveLastStatus()
+        _driveNeedsReauth.value = syncManager.isDriveNeedsReauth()
+    }
+
     fun checkIsOnline(): Boolean {
         return try {
             val connectivityManager = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -710,13 +749,16 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             while (isActive) {
                 kotlinx.coroutines.delay(15000L)
-                if (checkIsOnline() && syncManager.isUserSignedIn() && syncManager.isRealCloudAccount() && !_isSyncing.value && !pendingCloudSync) {
+                val shouldRunPeriodic = (syncManager.isUserSignedIn() && syncManager.isRealCloudAccount()) ||
+                    (syncManager.isDriveLinked() && syncManager.isDriveAutoBackupEnabled())
+                if (checkIsOnline() && shouldRunPeriodic && !_isSyncing.value && !pendingCloudSync) {
                     _isSyncing.value = true
                     try {
                         val msg = syncManager.syncWithCloud(database.ledgerDao())
                         if (checkIsOnline() && !pendingCloudSync) {
                             _syncStatus.value = msg
                         }
+                        refreshDriveState()
                     } catch (e: Exception) {
                         Log.e("LedgerViewModel", "Background sync error", e)
                     } finally {
@@ -738,7 +780,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             _syncStatus.value = "Offline Mode - No Network Connection"
             return
         }
-        if (!syncManager.isUserSignedIn()) {
+        if (!syncManager.isUserSignedIn() && !(syncManager.isDriveLinked() && syncManager.isDriveAutoBackupEnabled())) {
             _syncStatus.value = "Sign in to synchronize automatically"
             return
         }
@@ -812,6 +854,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 _syncStatus.value = "Sync Interrupted: ${e.message}"
             } finally {
                 _isSyncing.value = false
+                refreshDriveState()
                 if (pendingCloudSync) {
                     pendingCloudSync = false
                     triggerCloudSync()
@@ -820,25 +863,130 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun onGoogleDriveAuthorized(accessToken: String, onComplete: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            _isDriveSyncing.value = true
+            try {
+                syncManager.saveAccessToken(accessToken)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    syncManager.fetchDriveUserProfile(accessToken)
+                }
+                refreshDriveState()
+                // Run immediate initial Drive backup (allowRestore = true if user isn't in Firebase cloud or local DB is empty)
+                val msg = syncManager.syncWithGoogleDrive(
+                    dao = database.ledgerDao(),
+                    allowRestore = !(syncManager.isUserLoggedIn() && syncManager.isRealCloudAccount())
+                )
+                refreshDriveState()
+                onComplete(msg)
+            } catch (e: Exception) {
+                val errMsg = "Drive Setup Error: ${e.localizedMessage ?: "Failed"}"
+                refreshDriveState()
+                onComplete(errMsg)
+            } finally {
+                _isDriveSyncing.value = false
+            }
+        }
+    }
+
+    fun setDriveAutoBackupEnabled(enabled: Boolean) {
+        syncManager.setDriveAutoBackupEnabled(enabled)
+        refreshDriveState()
+        if (enabled && syncManager.isDriveLinked() && checkIsOnline()) {
+            triggerDriveSync()
+        }
+    }
+
+    fun disconnectGoogleDrive() {
+        syncManager.disconnectGoogleDrive()
+        refreshDriveState()
+    }
+
     fun triggerDriveSync(onResult: (String) -> Unit = {}) {
-        if (!syncManager.hasGoogleDriveToken()) {
+        if (!syncManager.isDriveLinked()) {
             onResult("Google Drive not connected")
             return
         }
+        if (!checkIsOnline()) {
+            val offlineMsg = "Device is offline — Drive backup will run when back online"
+            onResult(offlineMsg)
+            return
+        }
         viewModelScope.launch {
-            _isSyncing.value = true
-            _syncStatus.value = "Google Drive Syncing..."
+            _isDriveSyncing.value = true
             try {
-                val message = syncManager.syncWithGoogleDrive(database.ledgerDao())
-                _syncStatus.value = message
+                val hasFirebase = syncManager.isUserLoggedIn() && syncManager.isRealCloudAccount()
+                val message = syncManager.syncWithGoogleDrive(
+                    dao = database.ledgerDao(),
+                    allowRestore = !hasFirebase
+                )
+                refreshDriveState()
                 onResult(message)
             } catch (e: Exception) {
                 val errMessage = "Drive Sync Error: ${e.message}"
-                _syncStatus.value = errMessage
+                refreshDriveState()
                 onResult(errMessage)
             } finally {
-                _isSyncing.value = false
+                _isDriveSyncing.value = false
             }
+        }
+    }
+
+    fun restoreFromGoogleDrive(onResult: (String) -> Unit = {}) {
+        if (!syncManager.isDriveLinked()) {
+            onResult("Google Drive not connected")
+            return
+        }
+        if (!checkIsOnline()) {
+            onResult("Internet connection required to restore from Google Drive")
+            return
+        }
+        viewModelScope.launch {
+            _isDriveSyncing.value = true
+            try {
+                val message = syncManager.syncWithGoogleDrive(
+                    dao = database.ledgerDao(),
+                    allowRestore = true
+                )
+                refreshDriveState()
+                triggerCloudSync()
+                onResult(message)
+            } catch (e: Exception) {
+                val errMessage = "Drive Restore Error: ${e.message}"
+                refreshDriveState()
+                onResult(errMessage)
+            } finally {
+                _isDriveSyncing.value = false
+            }
+        }
+    }
+
+    suspend fun buildFullBackupJson(): String {
+        val biz = businesses.value
+        val bks = allBooks.value.ifEmpty { books.value }
+        val txs = allTransactions.value
+        val pts = parties.value
+        val pTxs = allPartyTransactions.value
+        val tms = allTeamMembers.value
+        return syncManager.serializeDatabase(
+            businesses = biz,
+            books = bks,
+            transactions = txs,
+            parties = pts,
+            partyTransactions = pTxs,
+            teamMembers = tms,
+            isPartialExport = false
+        )
+    }
+
+    fun importBackupJson(json: String, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val ok = syncManager.restoreDatabase(json, database.ledgerDao())
+            if (ok) {
+                syncManager.markLocalDbModified()
+                triggerCloudSync()
+            }
+            onResult(ok)
         }
     }
 
@@ -1055,6 +1203,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         isUserSignedIn.value = syncManager.isUserSignedIn()
         isSuperAdmin.value = syncManager.isSuperAdminLoggedIn()
         _currentUserEmail.value = newEmail
+        refreshDriveState()
         if (prevEmail != newEmail) {
             _activeBusiness.value = null
             _activeBook.value = null
@@ -1403,6 +1552,52 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun duplicateTransaction(
+        sourceTx: Transaction,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val targetBook = allBooks.value.find { it.id == sourceTx.bookId }
+        if (targetBook == null) {
+            onResult(false, "Cashbook not found for this entry.")
+            return
+        }
+        if (!canWriteToBook(targetBook)) {
+            onResult(false, "Unauthorized: Read-only role cannot duplicate entries.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val allBiz = database.ledgerDao().getAllBusinessesList()
+                val biz = allBiz.find { it.id == targetBook.businessId } ?: _activeBusiness.value
+                val (creatorName, creatorEmail) = resolveCreatorIdentityForBusiness(biz)
+                val newTs = System.currentTimeMillis()
+                syncManager.removeTransactionFromTombstones(newTs)
+                syncManager.markLocalDbModified()
+
+                val duplicated = sourceTx.copy(
+                    id = 0,
+                    timestamp = newTs,
+                    isSynced = false,
+                    addedByName = creatorName,
+                    addedByEmail = creatorEmail
+                )
+                val newId = repository.insertTransaction(duplicated).toInt()
+                val amtStr = String.format("%,.0f", sourceTx.amount)
+                val actionLabel = if (sourceTx.type == "IN") "Cash IN" else "Cash OUT"
+                recordAuditLogForTransaction(
+                    action = "ADDED",
+                    tx = duplicated.copy(id = newId),
+                    summary = "Repeated $actionLabel Rs. $amtStr (${sourceTx.paymentMethod.ifBlank { "Cash" }})",
+                    newDetails = formatTxSnapshot(duplicated)
+                )
+                triggerCloudSync()
+                onResult(true, "Repeated $actionLabel Rs. $amtStr for today")
+            } catch (e: Exception) {
+                onResult(false, "Could not repeat entry: ${e.localizedMessage ?: "Unknown error"}")
+            }
+        }
+    }
+
     private suspend fun recordAuditLogForTransaction(
         action: String,
         tx: Transaction,
@@ -1603,6 +1798,296 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // --- Book-to-Book / Business-to-Business / Bank Fund Transfer & Copy/Move ---
+
+    fun getUserRoleForBusiness(biz: Business?): String {
+        if (biz == null || isSuperAdmin.value) return "Boss"
+        val cleanEmail = _currentUserEmail.value.trim().lowercase()
+        if (cleanEmail.isBlank() || cleanEmail.endsWith(".local")) return "Boss"
+        val ownerEmail = biz.userEmail.trim().lowercase()
+        if (ownerEmail.isBlank() || ownerEmail == cleanEmail) return "Boss"
+        val tm = allTeamMembers.value.firstOrNull {
+            it.businessId == biz.id && it.email.trim().equals(cleanEmail, ignoreCase = true)
+        }
+        val ref = syncManager.getSharedWorkspaces(cleanEmail).firstOrNull {
+            it.businessName.equals(biz.name, ignoreCase = true) && it.ownerEmail.equals(ownerEmail, ignoreCase = true)
+        }
+        return tm?.role ?: ref?.role ?: "Data Entry"
+    }
+
+    fun canWriteToBook(book: Book): Boolean {
+        val biz = businesses.value.find { it.id == book.businessId } ?: return false
+        val actualRole = getUserRoleForBusiness(biz).trim().lowercase()
+        if (actualRole == "viewer" || actualRole == "read only" || actualRole == "read-only") return false
+        if (_activeBusiness.value?.id == biz.id && simulatedRole.value.trim().lowercase().let {
+                it == "viewer" || it == "read only" || it == "read-only"
+            }
+        ) {
+            return false
+        }
+        return true
+    }
+
+    private fun resolveCreatorIdentityForBusiness(biz: Business?): Pair<String, String> {
+        val creatorEmail = syncManager.getEmail().trim().lowercase()
+        val bizOwnerEmail = biz?.userEmail?.trim()?.lowercase() ?: ""
+        val isOwner = isSuperAdmin.value || bizOwnerEmail.isBlank() || bizOwnerEmail == creatorEmail
+        val rawSyncName = syncManager.getName().trim().let {
+            if (it.equals("Offline User", true) || it.equals("CashBook User", true) || it.equals("User", true)) "" else it
+        }
+        val memberEntryName = allTeamMembers.value.firstOrNull {
+            (biz == null || it.businessId == biz.id) &&
+                creatorEmail.isNotBlank() &&
+                it.email.trim().equals(creatorEmail, ignoreCase = true)
+        }?.name?.trim().orEmpty()
+        val globalAccName = globalAccounts.value.firstOrNull {
+            creatorEmail.isNotBlank() && it.email.trim().equals(creatorEmail, ignoreCase = true)
+        }?.name?.trim().orEmpty()
+        val creatorName = if (!isOwner) {
+            memberEntryName.ifBlank { rawSyncName }.ifBlank { globalAccName }.ifBlank {
+                creatorEmail.substringBefore("@").ifBlank { "Team Member" }
+            }
+        } else {
+            rawSyncName.ifBlank { globalAccName }.ifBlank {
+                creatorEmail.substringBefore("@").ifBlank { "Owner" }
+            }
+        }
+        return Pair(creatorName, creatorEmail)
+    }
+
+    fun transferFundsBetweenBooks(
+        sourceBookId: Int,
+        sourcePaymentMethod: String,
+        destinationBookId: Int,
+        destinationPaymentMethod: String,
+        amount: Double,
+        category: String = "Fund Transfer",
+        remarks: String = "",
+        timestamp: Long = System.currentTimeMillis(),
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (amount <= 0.0) {
+            onResult(false, "Please enter an amount greater than zero.")
+            return
+        }
+        val srcBook = allBooks.value.find { it.id == sourceBookId }
+        val dstBook = allBooks.value.find { it.id == destinationBookId }
+        if (srcBook == null || dstBook == null) {
+            onResult(false, "Please choose valid source and destination cashbooks.")
+            return
+        }
+        if (!canWriteToBook(srcBook) || !canWriteToBook(dstBook)) {
+            onResult(false, "Unauthorized: Read-only role cannot transfer funds.")
+            return
+        }
+        val srcMode = sourcePaymentMethod.ifBlank { "Cash" }
+        val dstMode = destinationPaymentMethod.ifBlank { "Cash" }
+        if (srcBook.id == dstBook.id && srcMode.equals(dstMode, ignoreCase = true)) {
+            onResult(false, "Select a different cashbook or a different mode (e.g. Cash to Bank).")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val allBiz = database.ledgerDao().getAllBusinessesList()
+                val srcBiz = allBiz.find { it.id == srcBook.businessId }
+                val dstBiz = allBiz.find { it.id == dstBook.businessId }
+                val isSameBook = srcBook.id == dstBook.id
+                val isCrossBusiness = srcBiz?.id != dstBiz?.id
+
+                val srcLabel = if (isSameBook) srcMode
+                else if (isCrossBusiness && srcBiz != null) "${srcBiz.name} • ${srcBook.name}"
+                else srcBook.name
+
+                val dstLabel = if (isSameBook) dstMode
+                else if (isCrossBusiness && dstBiz != null) "${dstBiz.name} • ${dstBook.name}"
+                else dstBook.name
+
+                val cleanNote = remarks.trim()
+                val outNote = if (isSameBook) {
+                    "Transfer ($srcMode → $dstMode)${if (cleanNote.isNotBlank()) " • $cleanNote" else ""}"
+                } else {
+                    "Transfer to $dstLabel ($dstMode)${if (cleanNote.isNotBlank()) " • $cleanNote" else ""}"
+                }
+                val inNote = if (isSameBook) {
+                    "Transfer ($srcMode → $dstMode)${if (cleanNote.isNotBlank()) " • $cleanNote" else ""}"
+                } else {
+                    "Transfer from $srcLabel ($srcMode)${if (cleanNote.isNotBlank()) " • $cleanNote" else ""}"
+                }
+
+                val (srcCreatorName, srcCreatorEmail) = resolveCreatorIdentityForBusiness(srcBiz)
+                val (dstCreatorName, dstCreatorEmail) = resolveCreatorIdentityForBusiness(dstBiz)
+                val outTs = timestamp
+                val inTs = timestamp + 1L // Distinct millisecond avoids sync key collision in same-book transfers
+                val effectiveCategory = category.trim().ifBlank { "Fund Transfer" }
+
+                syncManager.removeTransactionFromTombstones(outTs)
+                syncManager.removeTransactionFromTombstones(inTs)
+                syncManager.markLocalDbModified()
+
+                val outTx = Transaction(
+                    bookId = srcBook.id,
+                    amount = amount,
+                    type = "OUT",
+                    category = effectiveCategory,
+                    paymentMethod = srcMode,
+                    remarks = outNote,
+                    timestamp = outTs,
+                    isSynced = false,
+                    addedByName = srcCreatorName,
+                    addedByEmail = srcCreatorEmail
+                )
+                val inTx = Transaction(
+                    bookId = dstBook.id,
+                    amount = amount,
+                    type = "IN",
+                    category = effectiveCategory,
+                    paymentMethod = dstMode,
+                    remarks = inNote,
+                    timestamp = inTs,
+                    isSynced = false,
+                    addedByName = dstCreatorName,
+                    addedByEmail = dstCreatorEmail
+                )
+
+                val outId = repository.insertTransaction(outTx).toInt()
+                val inId = repository.insertTransaction(inTx).toInt()
+                val formattedAmt = "Rs. ${String.format("%,.0f", amount)}"
+
+                recordAuditLogForTransaction(
+                    action = "ADDED",
+                    tx = outTx.copy(id = outId),
+                    summary = "Transfer OUT $formattedAmt ($srcLabel → $dstLabel)",
+                    newDetails = formatTxSnapshot(outTx)
+                )
+                recordAuditLogForTransaction(
+                    action = "ADDED",
+                    tx = inTx.copy(id = inId),
+                    summary = "Transfer IN $formattedAmt ($srcLabel → $dstLabel)",
+                    newDetails = formatTxSnapshot(inTx)
+                )
+                triggerCloudSync()
+                onResult(true, "Transferred $formattedAmt from $srcLabel to $dstLabel")
+            } catch (e: Exception) {
+                onResult(false, "Transfer failed: ${e.localizedMessage ?: "Unknown error"}")
+            }
+        }
+    }
+
+    fun copyOrMoveTransactionsToBook(
+        transactions: List<Transaction>,
+        targetBookId: Int,
+        targetPaymentMethod: String?,
+        isMove: Boolean,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (transactions.isEmpty()) {
+            onResult(false, "No entries selected.")
+            return
+        }
+        val dstBook = allBooks.value.find { it.id == targetBookId }
+        if (dstBook == null || !canWriteToBook(dstBook)) {
+            onResult(false, "Destination cashbook is read-only or unavailable.")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val allBiz = database.ledgerDao().getAllBusinessesList()
+                val dstBiz = allBiz.find { it.id == dstBook.businessId }
+                val (creatorName, creatorEmail) = resolveCreatorIdentityForBusiness(dstBiz)
+                val existingDstTimestamps = database.ledgerDao().getAllTransactionsList()
+                    .filter { it.bookId == dstBook.id }
+                    .map { it.timestamp }
+                    .toMutableSet()
+
+                var processed = 0
+                var skippedLocked = 0
+
+                transactions.forEach { srcTx ->
+                    val resolvedMode = targetPaymentMethod?.takeIf { it.isNotBlank() } ?: srcTx.paymentMethod
+                    if (srcTx.bookId == dstBook.id && resolvedMode.equals(srcTx.paymentMethod, ignoreCase = true) && isMove) {
+                        return@forEach
+                    }
+
+                    if (isMove) {
+                        val srcBook = allBooks.value.find { it.id == srcTx.bookId }
+                        val srcBiz = srcBook?.let { b -> allBiz.find { it.id == b.businessId } }
+                        val srcRole = getUserRoleForBusiness(srcBiz)
+                        val srcLockPast = isLockPastEntriesForBusiness(srcBiz)
+                        if (!canModifyTransactionByRoleAndLock(srcRole, "delete_transaction", srcTx.timestamp, srcLockPast)) {
+                            skippedLocked++
+                            return@forEach
+                        }
+                    }
+
+                    var newTs = if (isMove && srcTx.bookId != dstBook.id) srcTx.timestamp else System.currentTimeMillis() + processed
+                    while (newTs in existingDstTimestamps) {
+                        newTs++
+                    }
+                    existingDstTimestamps.add(newTs)
+
+                    syncManager.removeTransactionFromTombstones(newTs)
+                    syncManager.markLocalDbModified()
+
+                    val newTx = srcTx.copy(
+                        id = 0,
+                        bookId = dstBook.id,
+                        paymentMethod = resolvedMode,
+                        timestamp = newTs,
+                        isSynced = false,
+                        addedByName = srcTx.addedByName.ifBlank { creatorName },
+                        addedByEmail = srcTx.addedByEmail.ifBlank { creatorEmail }
+                    )
+                    val newId = repository.insertTransaction(newTx).toInt()
+                    val amtLabel = "Rs. ${String.format("%,.0f", srcTx.amount)}"
+                    val typeLabel = if (srcTx.type == "IN") "Cash In" else "Cash Out"
+
+                    recordAuditLogForTransaction(
+                        action = "ADDED",
+                        tx = newTx.copy(id = newId),
+                        summary = "${if (isMove) "Moved" else "Copied"} $typeLabel $amtLabel to '${dstBook.name}'",
+                        newDetails = formatTxSnapshot(newTx)
+                    )
+
+                    if (isMove) {
+                        recordAuditLogForTransaction(
+                            action = "DELETED",
+                            tx = srcTx,
+                            summary = "Moved $typeLabel $amtLabel out to '${dstBook.name}'",
+                            oldDetails = formatTxSnapshot(srcTx),
+                            newDetails = "Moved to ${dstBook.name}"
+                        )
+                        if (srcTx.timestamp != newTs) {
+                            syncManager.recordDeletedTransaction(srcTx.timestamp)
+                        }
+                        repository.deleteTransaction(srcTx)
+                    }
+                    processed++
+                }
+
+                if (isMove) {
+                    clearTransactionSelection()
+                }
+                if (processed > 0) {
+                    triggerCloudSync()
+                }
+
+                val actionWord = if (isMove) "Moved" else "Copied"
+                val msg = when {
+                    processed == 0 && skippedLocked > 0 -> "Locked: Past-day entries cannot be moved by your role."
+                    processed == 0 -> "Select a different cashbook or payment mode."
+                    skippedLocked > 0 -> "$actionWord $processed entries ($skippedLocked locked skipped)."
+                    processed == 1 -> "$actionWord entry to '${dstBook.name}'"
+                    else -> "$actionWord $processed entries to '${dstBook.name}'"
+                }
+                onResult(processed > 0, msg)
+            } catch (e: Exception) {
+                onResult(false, "Operation failed: ${e.localizedMessage ?: "Unknown error"}")
+            }
+        }
+    }
+
     fun batchGetSelectedCSV(): String {
         val idsToExport = _selectedTransactionIds.value
         val txsToExport = activeBookTransactions.value.filter { idsToExport.contains(it.id) }
@@ -1638,6 +2123,18 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             syncManager.removePartyFromTombstones(name)
             syncManager.markLocalDbModified()
             repository.insertParty(Party(name = name, phone = phone))
+            triggerCloudSync()
+        }
+    }
+
+    fun updateParty(party: Party) {
+        viewModelScope.launch {
+            syncManager.removePartyFromTombstones(party.name)
+            syncManager.markLocalDbModified()
+            repository.updateParty(party)
+            if (_activeParty.value?.id == party.id) {
+                _activeParty.value = party
+            }
             triggerCloudSync()
         }
     }
@@ -2429,7 +2926,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                         val bookPhone = obj.optString("bookPhone", "")
                         val origBizId = obj.optInt("businessId", 0)
                         val bizName = obj.optString("businessName", item.businessName).ifBlank { "My Business" }
-                        val bizEmail = obj.optString("businessUserEmail", currentScopeEmail())
+                        val bizEmail = obj.optString("businessUserEmail", "").ifBlank { currentScopeEmail() }
 
                         val allBiz = dao.getAllBusinessesList()
                         val targetBiz = allBiz.find { it.id == origBizId }
@@ -2446,6 +2943,9 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                         val targetBook = allBk.find { it.id == origBookId }
                             ?: allBk.find { it.businessId == targetBiz.id && it.name.equals(bookName, ignoreCase = true) }
                             ?: run {
+                                if (origBizId > 0 && origBizId != targetBiz.id) {
+                                    syncManager.removeBookFromTombstones(origBizId, bookName)
+                                }
                                 syncManager.removeBookFromTombstones(targetBiz.id, bookName)
                                 val newBkId = repository.insertBook(
                                     Book(businessId = targetBiz.id, name = bookName, phone = bookPhone, isSynced = false)
@@ -2455,7 +2955,15 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
                         val restoredTx = jsonToTx(txObj, targetBook.id)
                         syncManager.removeTransactionFromTombstones(restoredTx.timestamp)
-                        val newTxId = repository.insertTransaction(restoredTx).toInt()
+                        val existingMatch = dao.getAllTransactionsList().find {
+                            it.bookId == targetBook.id && it.timestamp == restoredTx.timestamp && it.amount == restoredTx.amount && it.type == restoredTx.type
+                        }
+                        val newTxId = if (existingMatch != null) {
+                            repository.updateTransaction(restoredTx.copy(id = existingMatch.id, isSynced = false))
+                            existingMatch.id
+                        } else {
+                            repository.insertTransaction(restoredTx).toInt()
+                        }
                         recordAuditLogForTransaction(
                             action = "RESTORED",
                             tx = restoredTx.copy(id = newTxId),
@@ -2472,7 +2980,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                         val bookCreatedAt = obj.optLong("bookCreatedAt", System.currentTimeMillis())
                         val origBizId = obj.optInt("businessId", 0)
                         val bizName = obj.optString("businessName", item.businessName).ifBlank { "My Business" }
-                        val bizEmail = obj.optString("businessUserEmail", currentScopeEmail())
+                        val bizEmail = obj.optString("businessUserEmail", "").ifBlank { currentScopeEmail() }
 
                         val allBiz = dao.getAllBusinessesList()
                         val targetBiz = allBiz.find { it.id == origBizId }
@@ -2485,6 +2993,9 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                                 Business(id = newBizId, name = bizName, userEmail = bizEmail, isSynced = false)
                             }
 
+                        if (origBizId > 0 && origBizId != targetBiz.id) {
+                            syncManager.removeBookFromTombstones(origBizId, bookName)
+                        }
                         syncManager.removeBookFromTombstones(targetBiz.id, bookName)
                         val existingBook = dao.getAllBooksList().find {
                             it.businessId == targetBiz.id && it.name.equals(bookName, ignoreCase = true)
@@ -2500,17 +3011,20 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                         ).toInt()
 
                         val txArr = obj.optJSONArray("transactions") ?: org.json.JSONArray()
+                        val existingBookTxs = dao.getAllTransactionsList().filter { it.bookId == targetBookId }
                         for (i in 0 until txArr.length()) {
                             val tx = jsonToTx(txArr.getJSONObject(i), targetBookId)
                             syncManager.removeTransactionFromTombstones(tx.timestamp)
-                            repository.insertTransaction(tx)
+                            if (existingBookTxs.none { it.timestamp == tx.timestamp && it.amount == tx.amount && it.type == tx.type }) {
+                                repository.insertTransaction(tx)
+                            }
                         }
                         "Restored cashbook '$bookName' (${txArr.length()} entries)"
                     }
 
                     "BUSINESS" -> {
                         val bizName = obj.optString("businessName", item.title).ifBlank { "Restored Business" }
-                        val bizEmail = obj.optString("userEmail", currentScopeEmail())
+                        val bizEmail = obj.optString("userEmail", "").ifBlank { currentScopeEmail() }
                         val bizCreatedAt = obj.optLong("createdAt", System.currentTimeMillis())
                         syncManager.removeBusinessFromTombstones(bizName)
 
@@ -2620,16 +3134,25 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                             }
                         val ts = obj.optLong("timestamp", System.currentTimeMillis())
                         syncManager.removePartyTransactionFromTombstones(ts)
-                        repository.insertPartyTransaction(
-                            PartyTransaction(
-                                partyId = targetParty.id,
-                                amount = obj.optDouble("amount", 0.0),
-                                type = obj.optString("type", "GAVE"),
-                                remarks = obj.optString("remarks", ""),
-                                timestamp = ts,
-                                isSynced = false
+                        val amt = obj.optDouble("amount", 0.0)
+                        val tp = obj.optString("type", "GAVE")
+                        val existingPtx = dao.getAllPartyTransactionsList().find {
+                            it.partyId == targetParty.id && it.timestamp == ts && it.amount == amt && it.type == tp
+                        }
+                        if (existingPtx == null) {
+                            repository.insertPartyTransaction(
+                                PartyTransaction(
+                                    partyId = targetParty.id,
+                                    amount = amt,
+                                    type = tp,
+                                    remarks = obj.optString("remarks", ""),
+                                    timestamp = ts,
+                                    isSynced = false
+                                )
                             )
-                        )
+                        } else {
+                            repository.insertPartyTransaction(existingPtx.copy(isSynced = false))
+                        }
                         "Restored entry to '$pName'"
                     }
 
