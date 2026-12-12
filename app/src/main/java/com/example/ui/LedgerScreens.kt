@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.*
 import kotlin.math.roundToInt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -1076,7 +1077,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.AccountCircle, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.AccountCircle, contentDescription = null) },
                         label = { Text("Profile & Account") },
                         selected = currentScreen == Screen.PROFILE,
                         colors = NavigationDrawerItemDefaults.colors(
@@ -1094,7 +1095,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null) },
                         label = { Text("Cashbook Ledger") },
                         selected = currentScreen == Screen.DASHBOARD,
                         colors = NavigationDrawerItemDefaults.colors(
@@ -1112,7 +1113,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.Analytics, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.Assessment, contentDescription = null) },
                         label = { Text("Reports & Analytics") },
                         selected = currentScreen == Screen.REPORTS,
                         colors = NavigationDrawerItemDefaults.colors(
@@ -1130,7 +1131,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.BusinessCenter, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.BusinessCenter, contentDescription = null) },
                         label = { Text("Manage Businesses & Books") },
                         selected = currentScreen == Screen.MANAGE_WORKSPACE,
                         colors = NavigationDrawerItemDefaults.colors(
@@ -1156,7 +1157,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.Groups, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.Groups, contentDescription = null) },
                         label = { Text("Staff & Team Management") },
                         selected = currentScreen == Screen.TEAM_MANAGEMENT,
                         colors = NavigationDrawerItemDefaults.colors(
@@ -1174,7 +1175,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.History, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.History, contentDescription = null) },
                         label = { Text("Audit History") },
                         selected = currentScreen == Screen.AUDIT_HISTORY,
                         badge = if (auditLogs.isNotEmpty()) {
@@ -1212,7 +1213,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     NavigationDrawerItem(
                         icon = { 
                             Icon(
-                                Icons.Default.CloudSync, 
+                                Icons.Rounded.CloudSync, 
                                 contentDescription = null,
                                 tint = if (isSynced) GreenIn else Color.Red
                             ) 
@@ -1241,7 +1242,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
 
                     if (isSuperAdmin) {
                         NavigationDrawerItem(
-                            icon = { Icon(Icons.Default.SupervisorAccount, contentDescription = null) },
+                            icon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null) },
                             label = { Text("Firebase Users Inspector (${globalAccounts.size})") },
                             selected = showSuperAdminConsoleMode,
                             colors = NavigationDrawerItemDefaults.colors(
@@ -1260,7 +1261,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     }
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.ContactSupport, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.SupportAgent, contentDescription = null) },
                         label = { Text("Contact Support") },
                         selected = currentScreen == Screen.CONTACT_US,
                         colors = NavigationDrawerItemDefaults.colors(
@@ -1278,7 +1279,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
                         label = { Text("App PIN Lock / Password") },
                         selected = showSecuritySettingsDialog,
                         colors = NavigationDrawerItemDefaults.colors(
@@ -1296,7 +1297,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) },
                         label = { Text("Trash / Deleted Items") },
                         selected = currentScreen == Screen.TRASH,
                         badge = if (trashItems.isNotEmpty()) {
@@ -1331,7 +1332,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                         label = { Text("Settings") },
                         selected = currentScreen == Screen.SETTINGS,
                         colors = NavigationDrawerItemDefaults.colors(
@@ -1352,7 +1353,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     val drawerEmail = remember(drawerAuthVersion) { viewModel.syncManager.getEmail() }
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.Logout, contentDescription = "Log Out", tint = MaterialTheme.colorScheme.error) },
+                        icon = { Icon(Icons.Rounded.Logout, contentDescription = "Log Out", tint = MaterialTheme.colorScheme.error) },
                         label = {
                             Text(
                                 text = if (isDrawerSignedIn) "Log Out (${maskEmail(drawerEmail)})" else "Log Out / Reset Session",
@@ -1852,14 +1853,14 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 val navItems = listOf(
-                                    Triple(Screen.DASHBOARD, "Home", Icons.Default.Home to "nav_home"),
-                                    Triple(Screen.REPORTS, "Reports", Icons.Default.Analytics to "nav_reports"),
-                                    Triple(Screen.MANAGE_WORKSPACE, "Manage", Icons.Default.BusinessCenter to "nav_manage"),
-                                    Triple(Screen.SYNC_CENTER, "Sync", Icons.Default.CloudSync to "nav_sync"),
-                                    Triple(Screen.SETTINGS, "Settings", Icons.Default.Settings to "nav_settings")
+                                    Triple(Screen.DASHBOARD, "Home", Triple(Icons.Rounded.Home, Icons.Outlined.Home, "nav_home")),
+                                    Triple(Screen.REPORTS, "Reports", Triple(Icons.Rounded.Assessment, Icons.Outlined.Assessment, "nav_reports")),
+                                    Triple(Screen.MANAGE_WORKSPACE, "Manage", Triple(Icons.Rounded.BusinessCenter, Icons.Outlined.BusinessCenter, "nav_manage")),
+                                    Triple(Screen.SYNC_CENTER, "Sync", Triple(Icons.Rounded.CloudSync, Icons.Outlined.CloudSync, "nav_sync")),
+                                    Triple(Screen.SETTINGS, "Settings", Triple(Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings"))
                                 )
-                                navItems.forEach { (screen, label, iconAndTag) ->
-                                    val (icon, tag) = iconAndTag
+                                navItems.forEach { (screen, label, iconTriple) ->
+                                    val (selectedIcon, unselectedIcon, tag) = iconTriple
                                     val selected = currentScreen == screen
                                     val activeColor = MaterialTheme.colorScheme.primary
                                     val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1883,10 +1884,10 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
-                                                imageVector = icon,
+                                                imageVector = if (selected) selectedIcon else unselectedIcon,
                                                 contentDescription = label,
                                                 tint = if (selected) activeColor else inactiveColor,
-                                                modifier = Modifier.size(18.dp)
+                                                modifier = Modifier.size(19.dp)
                                             )
                                         }
                                         Spacer(modifier = Modifier.height(1.dp))
@@ -14743,11 +14744,9 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
         val apiEx = e as? ApiException
         val msg = apiEx?.localizedMessage ?: e.localizedMessage ?: ""
         return if (apiEx != null && (apiEx.statusCode == 8 || apiEx.statusCode == 10 || msg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true))) {
-            "Google Drive isn't registered for this app's signing key yet (UNREGISTERED_ON_API_CONSOLE).\n" +
-                "In Google Cloud Console → Clients → Create Android OAuth Client:\n" +
-                "• Package: ${context.packageName}\n" +
+            "Google Drive needs this APK's signing SHA-1 added in Google Cloud Console (UNREGISTERED_ON_API_CONSOLE).\n" +
                 (if (runtimeSha1.isNotBlank()) "• SHA-1: $runtimeSha1\n" else "") +
-                "And enable Google Drive API + add your email in Audience → Test users. Meanwhile, 'Save Backup' below works anytime."
+                "Note: If you export an APK without a fixed custom keystore, each export creates a new SHA-1. Upload/reuse the same .jks keystore when exporting so it stays fixed forever. Meanwhile, 'Save Backup' below works anytime."
         } else if (apiEx != null) {
             when (apiEx.statusCode) {
                 CommonStatusCodes.CANCELED -> "Google Drive sign-in was cancelled."
@@ -20861,7 +20860,18 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Security Lock & Biometrics", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        }
+                        Text("Security Lock & Biometrics", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    }
                     Text("Protect your cashbooks with a 4-digit PIN and Fingerprint unlock.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     Row(
@@ -20870,7 +20880,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.Fingerprint, contentDescription = "Fingerprint Unlock", tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Rounded.Fingerprint, contentDescription = "Fingerprint Unlock", tint = MaterialTheme.colorScheme.primary)
                             Column {
                                 Text("Fingerprint Lock", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                                 Text(
@@ -20912,7 +20922,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Icon(Icons.Default.Lock, contentDescription = null)
+                        Icon(Icons.Rounded.Lock, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(if (isLockEnabledSetting) "Manage PIN & Fingerprint Lock" else "Configure App PIN & Fingerprint Lock")
                     }
@@ -20927,7 +20937,18 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("CashBook Pro Cloud & Offline Sync", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(GreenIn.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = GreenIn, modifier = Modifier.size(20.dp))
+                        }
+                        Text("CashBook Pro Cloud & Offline Sync", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    }
                     
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -21201,7 +21222,18 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Website & Legal Policies", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(20.dp))
+                        }
+                        Text("Website & Legal Policies", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    }
                     Text(
                         "View our official app homepage, privacy policy, and terms of service.",
                         style = MaterialTheme.typography.bodySmall,
