@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.cashbookpro.uxbdyz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 15
-    versionName = "1.14"
+    versionCode = 17
+    versionName = "1.16"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

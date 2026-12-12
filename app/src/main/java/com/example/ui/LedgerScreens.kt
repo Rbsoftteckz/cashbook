@@ -14694,6 +14694,50 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
 
     val scope = rememberCoroutineScope()
 
+    val runtimeSha1 = remember(context) {
+        try {
+            val pm = context.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+            val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pkgInfo.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (sigBytes != null) {
+                val md = java.security.MessageDigest.getInstance("SHA-1")
+                md.digest(sigBytes).joinToString(":") { "%02X".format(it) }
+            } else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun formatDriveOAuthError(e: Exception): String {
+        val apiEx = e as? ApiException
+        val msg = apiEx?.localizedMessage ?: e.localizedMessage ?: ""
+        return if (apiEx != null && (apiEx.statusCode == 8 || apiEx.statusCode == 10 || msg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true))) {
+            "Google Drive isn't registered for this app's signing key yet (UNREGISTERED_ON_API_CONSOLE).\n" +
+                "In Google Cloud Console → Clients → Create Android OAuth Client:\n" +
+                "• Package: ${context.packageName}\n" +
+                (if (runtimeSha1.isNotBlank()) "• SHA-1: $runtimeSha1\n" else "") +
+                "And enable Google Drive API + add your email in Audience → Test users. Meanwhile, 'Save Backup' below works anytime."
+        } else if (apiEx != null) {
+            when (apiEx.statusCode) {
+                CommonStatusCodes.CANCELED -> "Google Drive sign-in was cancelled."
+                16, 17 -> "No Google Account is signed in on this device. Sign in to Google in Android Settings, or use 'Save Backup' below."
+                else -> "Google Drive authorization failed (${apiEx.statusCode}): ${msg.ifBlank { "Please try again" }}"
+            }
+        } else {
+            "Google Drive authorization failed: ${msg.ifBlank { "Check Google Play Services" }}"
+        }
+    }
+
     val driveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { activityResult ->
@@ -14711,12 +14755,9 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                 driveAuthErrorText = "Google Drive authorization did not return an access token."
             }
         } catch (e: ApiException) {
-            driveAuthErrorText = when (e.statusCode) {
-                CommonStatusCodes.CANCELED -> "Google Drive sign-in was cancelled."
-                else -> "Google Drive authorization failed (${e.statusCode}): ${e.localizedMessage ?: "Please try again"}"
-            }
+            driveAuthErrorText = formatDriveOAuthError(e)
         } catch (e: Exception) {
-            driveAuthErrorText = "Google Drive authorization cancelled or failed: ${e.localizedMessage ?: ""}"
+            driveAuthErrorText = formatDriveOAuthError(e)
         }
     }
 
@@ -14754,16 +14795,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                     }
                 }
                 .addOnFailureListener { e ->
-                    val apiEx = e as? ApiException
-                    driveAuthErrorText = if (apiEx != null) {
-                        when (apiEx.statusCode) {
-                            10 -> "Android OAuth client (package + SHA-1) is not registered for this build yet. You can still save & restore encrypted-free .json backups directly to Drive via 'Save Backup File' below."
-                            16, 17 -> "No Google Account is signed in on this device/emulator. Sign in to Google in device Settings, or use 'Save Backup File' below."
-                            else -> "Google Play authorization error (${apiEx.statusCode}): ${apiEx.localizedMessage ?: "Unavailable"}"
-                        }
-                    } else {
-                        "Google Drive authorization unavailable: ${e.localizedMessage ?: "Check Google Play Services"}"
-                    }
+                    driveAuthErrorText = formatDriveOAuthError(e)
                 }
         }
     }
@@ -15279,12 +15311,30 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
-                                    Text(
-                                        text = driveAuthErrorText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = driveAuthErrorText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        if (runtimeSha1.isNotBlank() && driveAuthErrorText.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true)) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    clipboardManager.setText(AnnotatedString(runtimeSha1))
+                                                    Toast.makeText(context, "SHA-1 copied to clipboard!", Toast.LENGTH_SHORT).show()
+                                                },
+                                                modifier = Modifier.minimumInteractiveComponentSize(),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Copy This APK's SHA-1", fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
