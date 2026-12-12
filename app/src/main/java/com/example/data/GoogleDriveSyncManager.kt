@@ -713,7 +713,7 @@ class GoogleDriveSyncManager(private val context: Context) {
         // 1. Strict Email Format Validation
         val isValidEmail = cleanEmail.isNotBlank() && android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()
         if (!isValidEmail) {
-            return@withContext Pair(false, "Please enter a valid email address (e.g., user@example.com).")
+            return@withContext Pair(false, "Please enter a valid email address (e.g., rbmengal@live.com).")
         }
 
         // 2. Strict Password Length Validation

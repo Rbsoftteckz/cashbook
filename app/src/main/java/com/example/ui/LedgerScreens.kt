@@ -118,6 +118,26 @@ fun hasTransactionEntryPermission(
 
 data class ResolvedAuthor(val displayName: String, val isOwner: Boolean)
 
+fun maskEmail(email: String): String {
+    val clean = email.trim()
+    if (clean.isBlank()) return ""
+    if (clean.equals("offline@cashbook.local", ignoreCase = true) || clean.endsWith(".local", ignoreCase = true)) {
+        return "Local Offline Workspace"
+    }
+    val atIndex = clean.indexOf('@')
+    if (atIndex <= 0) {
+        return if (clean.length <= 2) clean else clean.take(2) + "****"
+    }
+    val local = clean.substring(0, atIndex)
+    val domain = clean.substring(atIndex)
+    val maskedLocal = when {
+        local.length <= 2 -> local.take(1) + "***"
+        local.length <= 4 -> local.take(1) + "***" + local.takeLast(1)
+        else -> local.take(2) + "****" + local.takeLast(2)
+    }
+    return "$maskedLocal$domain"
+}
+
 fun resolveTransactionAddedBy(
     tx: Transaction,
     ownerEmail: String,
@@ -1335,7 +1355,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                         icon = { Icon(Icons.Default.Logout, contentDescription = "Log Out", tint = MaterialTheme.colorScheme.error) },
                         label = {
                             Text(
-                                text = if (isDrawerSignedIn) "Log Out (${if (drawerEmail.length > 12) drawerEmail.take(12) + "..." else drawerEmail})" else "Log Out / Reset Session",
+                                text = if (isDrawerSignedIn) "Log Out (${maskEmail(drawerEmail)})" else "Log Out / Reset Session",
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.Bold
                             )
@@ -13372,7 +13392,7 @@ fun TeamManagementScreen(viewModel: LedgerViewModel) {
                         }
                     }
                     Text(
-                        text = syncManager.getEmail().ifBlank { "Not signed in" },
+                        text = syncManager.getEmail().takeIf { it.isNotBlank() }?.let { maskEmail(it) } ?: "Not signed in",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -13807,7 +13827,7 @@ fun TeamManagementScreen(viewModel: LedgerViewModel) {
                             value = staffEmail,
                             onValueChange = { staffEmail = it; formError = "" },
                             label = { Text("Teammate Email Address *") },
-                            placeholder = { Text("e.g. mengal@gmail.com") },
+                            placeholder = { Text("e.g. rbmengal@live.com") },
                             leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = GreenIn) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("team_email_input"),
@@ -14676,6 +14696,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
     var authPasswordInput by remember { mutableStateOf("") }
     var isRegisterMode by remember { mutableStateOf(false) }
     var verificationTimestamp by remember { mutableStateOf("") }
+    var revealSyncEmails by remember { mutableStateOf(false) }
 
     // Google Drive Auto Backup state & launchers
     val driveLinked by viewModel.driveLinked.collectAsStateWithLifecycle()
@@ -14976,7 +14997,31 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Cloud Account:")
-                            Text(if (isRealCloudAccount) (if (email.isNotBlank()) email else displayName) else "${if (email.isNotBlank()) email else displayName} (Local Account)", fontWeight = FontWeight.SemiBold)
+                            val rawCloudAccount = if (email.isNotBlank()) {
+                                if (revealSyncEmails) email else maskEmail(email)
+                            } else displayName
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (isRealCloudAccount) rawCloudAccount else "$rawCloudAccount (Local Account)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (email.isNotBlank() && !email.endsWith(".local", ignoreCase = true)) {
+                                    IconButton(
+                                        onClick = { revealSyncEmails = !revealSyncEmails },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (revealSyncEmails) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (revealSyncEmails) "Hide email" else "Show email",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         Row(
@@ -15177,11 +15222,34 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("Google Account:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(
-                                    text = driveAccountEmail.ifBlank { driveAccountName.ifBlank { "Google Drive Linked" } },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val shownDriveEmail = when {
+                                        driveAccountEmail.isNotBlank() -> if (revealSyncEmails) driveAccountEmail else maskEmail(driveAccountEmail)
+                                        driveAccountName.isNotBlank() -> driveAccountName
+                                        else -> "Google Drive Linked"
+                                    }
+                                    Text(
+                                        text = shownDriveEmail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (driveAccountEmail.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { revealSyncEmails = !revealSyncEmails },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (revealSyncEmails) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = if (revealSyncEmails) "Hide Google email" else "Show Google email",
+                                                modifier = Modifier.size(15.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             Row(
@@ -15557,7 +15625,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                 ) {
                                     Icon(
                                         Icons.Default.Storage,
-                                        contentDescription = "Offline AIS Active",
+                                        contentDescription = "Offline Storage Active",
                                         tint = Color(0xFF059669),
                                         modifier = Modifier.size(32.dp)
                                     )
@@ -15565,7 +15633,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
 
                                 Column {
                                     Text(
-                                        "Offline AIS Storage Engine",
+                                        "Offline Local Storage Engine",
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.titleMedium
                                     )
@@ -15686,7 +15754,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                             modifier = Modifier.size(28.dp)
                         )
                         Column {
-                            Text("100% Offline AIS Guarantee", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, color = Color(0xFF065F46))
+                            Text("100% Offline Data Guarantee", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, color = Color(0xFF065F46))
                             Text(
                                 "Every transaction, book, and business is saved directly to your phone's SQLite database first. The app operates seamlessly without internet, and syncs to cloud automatically when reconnected.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -15822,7 +15890,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                         value = authEmailInput,
                         onValueChange = { authEmailInput = it },
                         label = { Text("Email Address *") },
-                        placeholder = { Text("e.g. user@example.com") },
+                        placeholder = { Text("e.g. rbmengal@live.com") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp)
@@ -15865,7 +15933,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                         scope.launch {
                             if (isRegisterMode) {
                                 if (cleanUserOrEmail.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanUserOrEmail).matches()) {
-                                    Toast.makeText(context, "Please enter a valid email address (e.g., user@example.com).", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Please enter a valid email address (e.g., rbmengal@live.com).", Toast.LENGTH_SHORT).show()
                                     return@launch
                                 }
                                 if (cleanPass.length < 6) {
@@ -16390,7 +16458,7 @@ fun ContactUsScreen(viewModel: LedgerViewModel) {
                     Button(
                         onClick = {
                             val intent = android.content.Intent(android.content.Intent.ACTION_SENDTO).apply {
-                                data = android.net.Uri.parse("mailto:Rbmengal@live.com")
+                                data = android.net.Uri.parse("mailto:rbmengal@live.com")
                                 putExtra(android.content.Intent.EXTRA_SUBJECT, "Cashbook Pro Customer Inquiry")
                             }
                             try {
@@ -16402,7 +16470,7 @@ fun ContactUsScreen(viewModel: LedgerViewModel) {
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Email: Rbmengal@live.com", fontWeight = FontWeight.Bold)
+                        Text("Email: rbmengal@live.com", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -16801,7 +16869,7 @@ fun AppSecureLockScreen(
                                 Button(
                                     onClick = {
                                         val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                            data = android.net.Uri.parse("mailto:Rbmengal@live.com")
+                                            data = android.net.Uri.parse("mailto:rbmengal@live.com")
                                             putExtra(Intent.EXTRA_SUBJECT, "Forgot Passcode - Cashbook Pro")
                                             putExtra(Intent.EXTRA_TEXT, "Hello, I forgot my Cashbook Pro passcode. Please help me recover it.")
                                         }
@@ -17476,7 +17544,7 @@ fun OnboardingSetupScreen(
                             textAlign = TextAlign.Center
                         )
                             Text(
-                                text = "Signed in as ${syncManager.getEmail().ifBlank { syncManager.getName() }}",
+                                text = "Signed in as ${syncManager.getEmail().takeIf { it.isNotBlank() }?.let { maskEmail(it) } ?: syncManager.getName()}",
                                 style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF64748B)),
                                 textAlign = TextAlign.Center
                             )
@@ -17590,7 +17658,7 @@ fun OnboardingSetupScreen(
                             value = loginUser,
                             onValueChange = { loginUser = it },
                             label = { Text("Username or Email") },
-                            placeholder = { Text("e.g. rasoolbakhsh@gmail.com") },
+                            placeholder = { Text("e.g. rbmengal@live.com") },
                             leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = GreenIn) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("login_username_input"),
@@ -17854,7 +17922,7 @@ fun OnboardingSetupScreen(
                                 value = userEmail,
                                 onValueChange = { userEmail = it },
                                 label = { Text("Email Address *") },
-                                placeholder = { Text("e.g. mengal@gmail.com") },
+                                placeholder = { Text("e.g. rbmengal@live.com") },
                                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = GreenIn) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -18013,7 +18081,7 @@ fun OnboardingSetupScreen(
                         }
 
                         if (email.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-                            Toast.makeText(context, "Please enter a valid Email Address (e.g., name@example.com).", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Please enter a valid Email Address (e.g., rbmengal@live.com).", Toast.LENGTH_SHORT).show()
                         } else if (pw.length < 6) {
                             Toast.makeText(context, "Password must be at least 6 characters long.", Toast.LENGTH_SHORT).show()
                         } else {
@@ -18112,7 +18180,7 @@ fun OnboardingSetupScreen(
                                     otpError = ""
                                 },
                                 label = { Text("Registered Email or Username") },
-                                placeholder = { Text("e.g. rasoolbakhsh@gmail.com") },
+                                placeholder = { Text("e.g. rbmengal@live.com") },
                                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = GreenIn) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -18905,7 +18973,7 @@ fun ShareBusinessDialog(
                                 value = collaboratorEmail,
                                 onValueChange = { collaboratorEmail = it },
                                 label = { Text("Teammate Email Address *") },
-                                placeholder = { Text("e.g. mengal@gmail.com") },
+                                placeholder = { Text("e.g. rbmengal@live.com") },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
                                 shape = RoundedCornerShape(8.dp)
@@ -20761,6 +20829,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
     var deleteConfirmationInput by remember { mutableStateOf("") }
     
     var showSecuritySettingsDialog by remember { mutableStateOf(false) }
+    var revealSettingsEmails by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -20890,7 +20959,27 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Cloud Account:", style = MaterialTheme.typography.bodySmall)
-                            Text(userEmail, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (revealSettingsEmails) userEmail else maskEmail(userEmail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                IconButton(
+                                    onClick = { revealSettingsEmails = !revealSettingsEmails },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (revealSettingsEmails) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (revealSettingsEmails) "Hide account email" else "Show account email",
+                                        modifier = Modifier.size(15.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                         val driveLinkedSetting by viewModel.driveLinked.collectAsStateWithLifecycle()
                         val driveEmailSetting by viewModel.driveAccountEmail.collectAsStateWithLifecycle()
@@ -20901,7 +20990,11 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                         ) {
                             Text("Google Drive Backup:", style = MaterialTheme.typography.bodySmall)
                             Text(
-                                text = if (driveLinkedSetting) driveEmailSetting.ifBlank { "Connected" } else "Not connected",
+                                text = if (driveLinkedSetting) {
+                                    if (driveEmailSetting.isNotBlank()) {
+                                        if (revealSettingsEmails) driveEmailSetting else maskEmail(driveEmailSetting)
+                                    } else "Connected"
+                                } else "Not connected",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (driveLinkedSetting) GreenIn else MaterialTheme.colorScheme.onSurfaceVariant
@@ -21089,7 +21182,81 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
             }
         }
 
-        // Section 5: App Version & Update Info
+        // Section 5: Website, Privacy Policy & Terms
+        item {
+            fun openExternalUrl(url: String) {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    Toast.makeText(context, "No browser app found to open link.", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Website & Legal Policies", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "View our official app homepage, privacy policy, and terms of service.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedButton(
+                        onClick = { openExternalUrl("https://sites.google.com/view/cashbook-pro/home") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_home_website_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Official Home Page", modifier = Modifier.weight(1f))
+                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { openExternalUrl("https://sites.google.com/view/cashbook-pro/privacy-policy") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_privacy_policy_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.PrivacyTip, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Privacy Policy", fontSize = 12.sp, maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = { openExternalUrl("https://sites.google.com/view/cashbook-pro/term-of-services") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_terms_button"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Terms", fontSize = 12.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 6: App Version & Update Info
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -21102,10 +21269,10 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("App Version", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "Package: ${BuildConfig.APPLICATION_ID}",
+                            text = "Cash Book pro • Official Release",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -22857,6 +23024,7 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
     var customRedirectUriInput by remember { mutableStateOf(syncManager.getRedirectUri()) }
     
     var showLogoutConfirmDialog by remember { mutableStateOf(false) }
+    var revealProfileEmails by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -22891,11 +23059,30 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleLarge
                     )
-                    Text(
-                        text = if (isRealCloudAccount) userEmail else "$userEmail (Local Offline Account)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val shownProfileEmail = if (revealProfileEmails) userEmail else maskEmail(userEmail)
+                        Text(
+                            text = if (isRealCloudAccount) shownProfileEmail else "$shownProfileEmail (Local Offline Account)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (userEmail.isNotBlank() && !userEmail.endsWith(".local", ignoreCase = true)) {
+                            IconButton(
+                                onClick = { revealProfileEmails = !revealProfileEmails },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (revealProfileEmails) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (revealProfileEmails) "Hide email" else "Show email",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -22950,7 +23137,7 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
 
                     if (isUserSignedIn) {
                         Text(
-                            text = "Signed in as: $userEmail",
+                            text = "Signed in as: ${if (revealProfileEmails) userEmail else maskEmail(userEmail)}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -23057,7 +23244,11 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                     ) {
                         Text("Google Drive Backup:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = if (driveLinkedProfile) driveEmailProfile.ifBlank { "Connected" } else "Not connected",
+                            text = if (driveLinkedProfile) {
+                                if (driveEmailProfile.isNotBlank()) {
+                                    if (revealProfileEmails) driveEmailProfile else maskEmail(driveEmailProfile)
+                                } else "Connected"
+                            } else "Not connected",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (driveLinkedProfile) GreenIn else MaterialTheme.colorScheme.onSurfaceVariant
