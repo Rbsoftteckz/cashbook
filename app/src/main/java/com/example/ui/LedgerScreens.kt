@@ -2395,7 +2395,6 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
     var showEditBookDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
     var showWasooliDialog by remember { mutableStateOf(false) }
-    var showBookTransferDialog by remember { mutableStateOf(false) }
     var pendingCopyMoveTxs by remember { mutableStateOf<List<Transaction>>(emptyList()) }
     var whatsAppReminderTarget by remember { mutableStateOf<WhatsAppReminderTarget?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
@@ -3242,38 +3241,6 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (hasPermission(simulatedRole, "add_transaction") && allBooks.any { viewModel.canWriteToBook(it) }) {
-                                Surface(
-                                    onClick = { showBookTransferDialog = true },
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = Color(0xFF4F46E5).copy(alpha = 0.10f),
-                                    border = BorderStroke(1.dp, Color(0xFF4F46E5).copy(alpha = 0.35f)),
-                                    modifier = Modifier
-                                        .defaultMinSize(minHeight = 36.dp)
-                                        .testTag("hub_transfer_btn")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.SwapHoriz,
-                                            contentDescription = "Transfer Funds",
-                                            tint = Color(0xFF4F46E5),
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Text(
-                                            text = "Transfer",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF4F46E5),
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
                             Text(
                                 text = "${books.size} ${if (books.size == 1) "Book" else "Books"}",
                                 style = MaterialTheme.typography.labelMedium,
@@ -4005,9 +3972,6 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                     ) {
                         val isSearchActive = showSearchBar || dashboardSearchQuery.isNotBlank() || dashboardFilterType != "all" || dashboardPaymentFilter != "ALL"
                         val quickActions = buildList {
-                            if (hasPermission(simulatedRole, "add_transaction")) {
-                                add(Triple("Transfer", Icons.Default.SwapHoriz, Color(0xFF4F46E5)))
-                            }
                             add(Triple("Wasooli", Icons.Default.EventAvailable, Color(0xFF0284C7)))
                             add(Triple("Call", Icons.Default.Call, Color(0xFF0D9488)))
                             add(Triple("PDF", Icons.Default.PictureAsPdf, Color(0xFF7C3AED)))
@@ -4023,7 +3987,6 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                 modifier = Modifier
                                     .clickable {
                                         when (label) {
-                                            "Transfer" -> showBookTransferDialog = true
                                             "Wasooli" -> showWasooliDialog = true
                                             "Call" -> {
                                                 val phone = activeBook?.phone?.trim() ?: ""
@@ -4623,33 +4586,6 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
         )
     }
 
-    if (showBookTransferDialog) {
-        BookTransferDialog(
-            businesses = businesses,
-            allBooks = allBooks,
-            allTransactions = allTransactions,
-            initialSourceBookId = activeBook?.id ?: books.firstOrNull()?.id ?: allBooks.firstOrNull()?.id,
-            canWriteToBook = { viewModel.canWriteToBook(it) },
-            isBalanceHiddenForBusiness = { viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) },
-            onDismiss = { showBookTransferDialog = false },
-            onConfirmTransfer = { srcBookId, srcMode, dstBookId, dstMode, amount, category, remarks, timestamp ->
-                viewModel.transferFundsBetweenBooks(
-                    sourceBookId = srcBookId,
-                    sourcePaymentMethod = srcMode,
-                    destinationBookId = dstBookId,
-                    destinationPaymentMethod = dstMode,
-                    amount = amount,
-                    category = category,
-                    remarks = remarks,
-                    timestamp = timestamp
-                ) { ok, msg ->
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    if (ok) showBookTransferDialog = false
-                }
-            }
-        )
-    }
-
     if (pendingCopyMoveTxs.isNotEmpty()) {
         val txsToProcess = pendingCopyMoveTxs
         val canMoveAny = txsToProcess.any {
@@ -4730,7 +4666,6 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
     var showShareDialog by remember { mutableStateOf(false) }
     var showEditBookDialog by remember { mutableStateOf(false) }
     var showWasooliDialog by remember { mutableStateOf(false) }
-    var showBookTransferDialog by remember { mutableStateOf(false) }
     var pendingCopyMoveTxs by remember { mutableStateOf<List<Transaction>>(emptyList()) }
     var whatsAppReminderTarget by remember { mutableStateOf<WhatsAppReminderTarget?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
@@ -5143,9 +5078,6 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                     ) {
                         val isSearchActive = showSearchBar || searchQuery.isNotBlank() || txTypeFilter != "ALL"
                         val actions = buildList {
-                            if (hasPermission(simulatedRole, "add_transaction")) {
-                                add(Triple("Transfer", Icons.Default.SwapHoriz, Color(0xFF4F46E5)))
-                            }
                             add(Triple("Wasooli", Icons.Default.EventAvailable, Color(0xFF0284C7)))
                             add(Triple("Call", Icons.Default.Call, Color(0xFF0D9488)))
                             add(Triple("Search", Icons.Default.Search, Color(0xFFD97706)))
@@ -5161,7 +5093,6 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                                     .weight(1f)
                                     .clickable {
                                         when (label) {
-                                            "Transfer" -> showBookTransferDialog = true
                                             "Wasooli" -> {
                                                 if (activeBook == null) {
                                                     Toast.makeText(context, "Select a customer book first", Toast.LENGTH_SHORT).show()
@@ -5723,36 +5654,6 @@ fun BookDetailScreen(viewModel: LedgerViewModel) {
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
                     showBatchDeleteConfirm = false
-                }
-            )
-        }
-
-        if (showBookTransferDialog) {
-            val allBusinessesList by viewModel.businesses.collectAsStateWithLifecycle()
-            val allBooksList by viewModel.allBooks.collectAsStateWithLifecycle()
-            val allTransactionsList by viewModel.allTransactions.collectAsStateWithLifecycle()
-            BookTransferDialog(
-                businesses = allBusinessesList,
-                allBooks = allBooksList,
-                allTransactions = allTransactionsList,
-                initialSourceBookId = activeBook?.id ?: allBooksList.firstOrNull()?.id,
-                canWriteToBook = { viewModel.canWriteToBook(it) },
-                isBalanceHiddenForBusiness = { viewModel.isBalanceHiddenForBusiness(it, allTeamMembers) },
-                onDismiss = { showBookTransferDialog = false },
-                onConfirmTransfer = { srcBookId, srcMode, dstBookId, dstMode, amount, category, remarks, timestamp ->
-                    viewModel.transferFundsBetweenBooks(
-                        sourceBookId = srcBookId,
-                        sourcePaymentMethod = srcMode,
-                        destinationBookId = dstBookId,
-                        destinationPaymentMethod = dstMode,
-                        amount = amount,
-                        category = category,
-                        remarks = remarks,
-                        timestamp = timestamp
-                    ) { ok, msg ->
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        if (ok) showBookTransferDialog = false
-                    }
                 }
             )
         }
@@ -8014,477 +7915,6 @@ fun AddEditTransactionDialog(
             }
         )
     }
-}
-
-@Composable
-fun BookTransferDialog(
-    businesses: List<Business>,
-    allBooks: List<Book>,
-    allTransactions: List<Transaction>,
-    initialSourceBookId: Int?,
-    canWriteToBook: (Book) -> Boolean,
-    isBalanceHiddenForBusiness: (Business) -> Boolean,
-    onDismiss: () -> Unit,
-    onConfirmTransfer: (
-        sourceBookId: Int,
-        sourceMode: String,
-        destBookId: Int,
-        destMode: String,
-        amount: Double,
-        category: String,
-        remarks: String,
-        timestamp: Long
-    ) -> Unit
-) {
-    val context = LocalContext.current
-    val writableBooks = remember(allBooks, businesses) {
-        allBooks.filter { canWriteToBook(it) }
-    }
-    val bizById = remember(businesses) { businesses.associateBy { it.id } }
-    val paymentModes = remember { listOf("Cash", "Bank", "Online") }
-
-    var transferKind by remember { mutableStateOf("BOOK") } // "BOOK" or "BANK_MODE"
-    var sourceBookId by remember(writableBooks, initialSourceBookId) {
-        mutableStateOf(
-            writableBooks.find { it.id == initialSourceBookId }?.id
-                ?: writableBooks.firstOrNull()?.id
-                ?: -1
-        )
-    }
-    var destBookId by remember(writableBooks, sourceBookId, transferKind) {
-        mutableStateOf(
-            if (transferKind == "BANK_MODE") {
-                sourceBookId
-            } else {
-                writableBooks.firstOrNull { it.id != sourceBookId }?.id ?: sourceBookId
-            }
-        )
-    }
-    var sourceMode by remember { mutableStateOf("Cash") }
-    var destMode by remember { mutableStateOf("Bank") }
-    var amountText by remember { mutableStateOf("") }
-    var remarks by remember { mutableStateOf("") }
-    var selectedTimestamp by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
-    var showSourceBookMenu by remember { mutableStateOf(false) }
-    var showDestBookMenu by remember { mutableStateOf(false) }
-
-    val sourceBook = writableBooks.find { it.id == sourceBookId }
-    val destBook = writableBooks.find { it.id == destBookId }
-
-    val calendar = remember(selectedTimestamp) {
-        Calendar.getInstance().apply { timeInMillis = selectedTimestamp }
-    }
-    val datePicker = remember(context, selectedTimestamp) {
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                val cal = Calendar.getInstance().apply {
-                    timeInMillis = selectedTimestamp
-                    set(Calendar.YEAR, year)
-                    set(Calendar.MONTH, month)
-                    set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                }
-                selectedTimestamp = cal.timeInMillis
-            },
-            calendar.get(Calendar.YEAR),
-            calendar.get(Calendar.MONTH),
-            calendar.get(Calendar.DAY_OF_MONTH)
-        )
-    }
-
-    fun formatBookSubtitle(book: Book): String {
-        val biz = bizById[book.businessId]
-        val bizName = biz?.name ?: "Business"
-        if (biz != null && isBalanceHiddenForBusiness(biz)) return bizName
-        val net = allTransactions.filter { it.bookId == book.id }
-            .sumOf { if (it.type == "IN") it.amount else -it.amount }
-        val sign = if (net < 0) "-" else ""
-        return "$bizName • Bal: ${sign}Rs. ${String.format("%,.0f", kotlin.math.abs(net))}"
-    }
-
-    val parsedAmount = amountText.trim().toDoubleOrNull() ?: 0.0
-    val isSameTargetAndMode = sourceBook != null && destBook != null &&
-        sourceBook.id == destBook.id && sourceMode.equals(destMode, ignoreCase = true)
-    val canConfirm = writableBooks.isNotEmpty() && sourceBook != null && destBook != null &&
-        parsedAmount > 0.0 && !isSameTargetAndMode
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFF4F46E5))
-                Text(
-                    text = "Transfer Funds",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        text = {
-            if (writableBooks.isEmpty()) {
-                Text(
-                    text = "No writable cashbooks are available for transfers.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Quick Mode Switcher: Book / Business Transfer vs Cash <-> Bank Transfer
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = transferKind == "BOOK",
-                            onClick = {
-                                transferKind = "BOOK"
-                                val otherBook = writableBooks.firstOrNull { it.id != sourceBookId }
-                                if (otherBook != null) destBookId = otherBook.id
-                            },
-                            label = { Text("Book / Business", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                            leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("transfer_mode_book_chip")
-                        )
-                        FilterChip(
-                            selected = transferKind == "BANK_MODE",
-                            onClick = {
-                                transferKind = "BANK_MODE"
-                                destBookId = sourceBookId
-                                if (sourceMode.equals(destMode, ignoreCase = true)) {
-                                    sourceMode = "Cash"
-                                    destMode = "Bank"
-                                }
-                            },
-                            label = { Text("Cash ⇄ Bank", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                            leadingIcon = { Icon(Icons.Default.AccountBalance, contentDescription = null, modifier = Modifier.size(15.dp)) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("transfer_mode_bank_chip")
-                        )
-                    }
-
-                    // FROM (Cash OUT)
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = RedOut.copy(alpha = 0.06f),
-                        border = BorderStroke(1.dp, RedOut.copy(alpha = 0.25f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("FROM (Cash OUT)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = RedOut)
-                                Box {
-                                    OutlinedButton(
-                                        onClick = { showSourceBookMenu = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 36.dp)
-                                            .testTag("transfer_source_book_btn")
-                                    ) {
-                                        Text(
-                                            text = sourceBook?.name ?: "Select Book",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
-                                    DropdownMenu(
-                                        expanded = showSourceBookMenu,
-                                        onDismissRequest = { showSourceBookMenu = false }
-                                    ) {
-                                        writableBooks.forEach { bk ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Column {
-                                                        Text(bk.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                                        Text(
-                                                            formatBookSubtitle(bk),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                },
-                                                onClick = {
-                                                    sourceBookId = bk.id
-                                                    if (transferKind == "BANK_MODE") {
-                                                        destBookId = bk.id
-                                                    } else if (destBookId == bk.id && sourceMode.equals(destMode, true)) {
-                                                        destBookId = writableBooks.firstOrNull { it.id != bk.id }?.id ?: bk.id
-                                                    }
-                                                    showSourceBookMenu = false
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (sourceBook != null) {
-                                Text(
-                                    text = formatBookSubtitle(sourceBook),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                paymentModes.forEach { mode ->
-                                    FilterChip(
-                                        selected = sourceMode.equals(mode, ignoreCase = true),
-                                        onClick = {
-                                            sourceMode = mode
-                                            if (transferKind == "BANK_MODE" && destMode.equals(mode, ignoreCase = true)) {
-                                                destMode = if (mode.equals("Cash", true)) "Bank" else "Cash"
-                                            }
-                                        },
-                                        label = { Text(mode, fontSize = 11.sp) },
-                                        modifier = Modifier.height(30.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Quick Swap Row
-                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        FilledTonalIconButton(
-                            onClick = {
-                                val oldSrcBook = sourceBookId
-                                val oldSrcMode = sourceMode
-                                sourceBookId = destBookId
-                                sourceMode = destMode
-                                destBookId = oldSrcBook
-                                destMode = oldSrcMode
-                            },
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("transfer_swap_btn")
-                        ) {
-                            Icon(Icons.Default.SwapVert, contentDescription = "Swap Source and Destination", modifier = Modifier.size(20.dp))
-                        }
-                    }
-
-                    // TO (Cash IN)
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = GreenIn.copy(alpha = 0.06f),
-                        border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.25f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("TO (Cash IN)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = GreenIn)
-                                Box {
-                                    OutlinedButton(
-                                        onClick = { showDestBookMenu = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 36.dp)
-                                            .testTag("transfer_dest_book_btn")
-                                    ) {
-                                        Text(
-                                            text = destBook?.name ?: "Select Book",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
-                                    DropdownMenu(
-                                        expanded = showDestBookMenu,
-                                        onDismissRequest = { showDestBookMenu = false }
-                                    ) {
-                                        writableBooks.forEach { bk ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Column {
-                                                        Text(bk.name, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                                        Text(
-                                                            formatBookSubtitle(bk),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                },
-                                                onClick = {
-                                                    destBookId = bk.id
-                                                    if (bk.id == sourceBookId && sourceMode.equals(destMode, true)) {
-                                                        destMode = if (sourceMode.equals("Cash", true)) "Bank" else "Cash"
-                                                    }
-                                                    showDestBookMenu = false
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            if (destBook != null) {
-                                Text(
-                                    text = formatBookSubtitle(destBook),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                paymentModes.forEach { mode ->
-                                    FilterChip(
-                                        selected = destMode.equals(mode, ignoreCase = true),
-                                        onClick = {
-                                            destMode = mode
-                                            if (transferKind == "BANK_MODE" && sourceMode.equals(mode, ignoreCase = true)) {
-                                                sourceMode = if (mode.equals("Cash", true)) "Bank" else "Cash"
-                                            }
-                                        },
-                                        label = { Text(mode, fontSize = 11.sp) },
-                                        modifier = Modifier.height(30.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { input ->
-                            if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                                amountText = input
-                            }
-                        },
-                        label = { Text("Transfer Amount (Rs.)") },
-                        singleLine = true,
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("transfer_amount_input")
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = remarks,
-                            onValueChange = { remarks = it },
-                            label = { Text("Note (optional)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("transfer_remarks_input")
-                        )
-                        OutlinedButton(
-                            onClick = { datePicker.show() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Default.EditCalendar, contentDescription = "Pick transfer date", modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(selectedTimestamp)),
-                                fontSize = 12.sp,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    if (isSameTargetAndMode) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Choose a different book or a different mode (e.g. Cash → Bank).",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(8.dp)
-                            )
-                        }
-                    } else if (sourceBook != null && destBook != null) {
-                        val amtDisplay = if (parsedAmount > 0.0) "Rs. ${String.format("%,.0f", parsedAmount)} • " else ""
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "${amtDisplay}OUT from ${sourceBook.name} ($sourceMode) → IN to ${destBook.name} ($destMode)",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(8.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (sourceBook != null && destBook != null && parsedAmount > 0.0) {
-                        onConfirmTransfer(
-                            sourceBook.id,
-                            sourceMode,
-                            destBook.id,
-                            destMode,
-                            parsedAmount,
-                            "Fund Transfer",
-                            remarks,
-                            selectedTimestamp
-                        )
-                    }
-                },
-                enabled = canConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("confirm_book_transfer_btn")
-            ) {
-                Text("Transfer Funds", fontWeight = FontWeight.Bold, color = Color.White)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
-    )
 }
 
 @Composable
@@ -15280,9 +14710,9 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Auto-Backup Alongside Firebase", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text("Auto-Sync with Google Drive", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                                     Text(
-                                        "Automatically updates cashbook_backup.json in your private Google Drive folder after edits.",
+                                        "Automatically syncs cashbook_backup.json to Drive after edits. Turning OFF pauses Drive only — Firebase Cloud stays ON.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -15364,7 +14794,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                             ) {
                                 Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Disconnect Google Drive (keeps Firebase & local data)")
+                                Text("Turn Off Google Drive (Keep Cloud Active)")
                             }
                         } else {
                             Text(
@@ -16070,10 +15500,10 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
     if (showDriveDisconnectConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showDriveDisconnectConfirmDialog = false },
-            title = { Text("Disconnect Google Drive?") },
+            title = { Text("Turn Off Google Drive?") },
             text = {
                 Text(
-                    "Automatic Google Drive backups will stop on this device. Your existing Firebase Cloud account, team workspaces, and local database will NOT be affected.",
+                    "Google Drive sync and backup will be turned off on this device. Your Firebase Cloud Sync, team workspaces, and local database will stay ON and unaffected.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -16082,11 +15512,11 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                     onClick = {
                         viewModel.disconnectGoogleDrive()
                         showDriveDisconnectConfirmDialog = false
-                        Toast.makeText(context, "Google Drive disconnected.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Google Drive turned off. Firebase Cloud Sync remains active.", Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Disconnect")
+                    Text(androidx.compose.ui.res.stringResource(com.example.R.string.drive_disconnect_cta))
                 }
             },
             dismissButton = {
@@ -20828,6 +20258,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
     var deleteConfirmationInput by remember { mutableStateOf("") }
     
     var showSecuritySettingsDialog by remember { mutableStateOf(false) }
+    var showSettingsDriveOffConfirm by remember { mutableStateOf(false) }
     var revealSettingsEmails by remember { mutableStateOf(false) }
 
     LazyColumn(
@@ -20950,30 +20381,40 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                         Text("CashBook Pro Cloud & Offline Sync", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                     }
                     
+                    val driveLinkedSetting by viewModel.driveLinked.collectAsStateWithLifecycle()
+                    val driveAutoBackupSetting by viewModel.driveAutoBackupEnabled.collectAsStateWithLifecycle()
+                    val driveEmailSetting by viewModel.driveAccountEmail.collectAsStateWithLifecycle()
+                    val driveNeedsReauthSetting by viewModel.driveNeedsReauth.collectAsStateWithLifecycle()
+                    val isDriveSyncingSetting by viewModel.isDriveSyncing.collectAsStateWithLifecycle()
+                    val isFirebaseCloudActive = remember(settingsAuthVersion, driveLinkedSetting) {
+                        viewModel.syncManager.isUserLoggedIn() &&
+                            userEmail.isNotBlank() &&
+                            !userEmail.endsWith(".local", ignoreCase = true)
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Status:")
+                        Text("Firebase Cloud Sync:")
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            val isSynced = isUserSignedIn
                             Box(
                                 modifier = Modifier
                                     .size(10.dp)
                                     .clip(CircleShape)
-                                    .background(if (isSynced) GreenIn else MaterialTheme.colorScheme.primary)
+                                    .background(if (isFirebaseCloudActive) GreenIn else MaterialTheme.colorScheme.primary)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isSynced) "Synced to Cloud" else "Offline Mode (Local SQLite DB)",
+                                text = if (isFirebaseCloudActive) "Active (Cloud On)" else "Offline Mode (Local SQLite DB)",
                                 fontWeight = FontWeight.Bold,
-                                color = if (isSynced) GreenIn else MaterialTheme.colorScheme.primary
+                                color = if (isFirebaseCloudActive) GreenIn else MaterialTheme.colorScheme.primary
                             )
                         }
                     }
 
-                    if (isUserSignedIn) {
+                    if (isFirebaseCloudActive) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -21002,45 +20443,150 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                                 }
                             }
                         }
-                        val driveLinkedSetting by viewModel.driveLinked.collectAsStateWithLifecycle()
-                        val driveEmailSetting by viewModel.driveAccountEmail.collectAsStateWithLifecycle()
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Google Drive Sync:", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = when {
+                                driveLinkedSetting && driveNeedsReauthSetting -> "Reconnect Needed"
+                                driveLinkedSetting -> if (driveEmailSetting.isNotBlank()) {
+                                    if (revealSettingsEmails) driveEmailSetting else maskEmail(driveEmailSetting)
+                                } else "Connected"
+                                else -> "Off (Cloud stays ON)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                driveLinkedSetting && driveNeedsReauthSetting -> MaterialTheme.colorScheme.error
+                                driveLinkedSetting -> GreenIn
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+
+                    if (driveLinkedSetting) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Google Drive Backup:", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                text = if (driveLinkedSetting) {
-                                    if (driveEmailSetting.isNotBlank()) {
-                                        if (revealSettingsEmails) driveEmailSetting else maskEmail(driveEmailSetting)
-                                    } else "Connected"
-                                } else "Not connected",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (driveLinkedSetting) GreenIn else MaterialTheme.colorScheme.onSurfaceVariant
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-Sync with Google Drive", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Turn OFF to pause Drive only — Firebase Cloud stays ON",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = driveAutoBackupSetting,
+                                onCheckedChange = { enabled ->
+                                    viewModel.setDriveAutoBackupEnabled(enabled)
+                                    Toast.makeText(
+                                        context,
+                                        if (enabled) "Google Drive Auto-Sync turned ON" else "Google Drive Auto-Sync paused (Cloud stays ON)",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                modifier = Modifier.testTag("settings_drive_auto_sync_switch")
                             )
                         }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
-                                onClick = { viewModel.setScreen(Screen.SYNC_CENTER) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
+                                onClick = {
+                                    if (driveNeedsReauthSetting) {
+                                        viewModel.setScreen(Screen.SYNC_CENTER)
+                                    } else {
+                                        viewModel.triggerDriveSync { msg ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                },
+                                enabled = !isDriveSyncingSetting,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_drive_sync_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (driveNeedsReauthSetting) MaterialTheme.colorScheme.error else GreenIn
+                                )
                             ) {
-                                Icon(Icons.Default.CloudSync, contentDescription = null)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync Center")
+                                if (isDriveSyncingSetting) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (driveNeedsReauthSetting) "Reconnect Drive" else "Sync with Drive", maxLines = 1)
+                                }
                             }
+
+                            OutlinedButton(
+                                onClick = { showSettingsDriveOffConfirm = true },
+                                enabled = !isDriveSyncingSetting,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_drive_off_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Turn Off Drive", maxLines = 1)
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { viewModel.setScreen(Screen.SYNC_CENTER) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_connect_drive_btn"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Sync / Connect Google Drive")
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.setScreen(Screen.SYNC_CENTER) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.CloudSync, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sync Center")
+                        }
+                        if (isFirebaseCloudActive) {
                             OutlinedButton(
                                 onClick = {
                                     viewModel.logoutUser()
                                     settingsAuthVersion++
                                     Toast.makeText(context, "Logged out from Cloud Account.", Toast.LENGTH_SHORT).show()
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize(),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
                             ) {
@@ -21048,16 +20594,6 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Log Out")
                             }
-                        }
-                    } else {
-                        Button(
-                            onClick = { viewModel.setScreen(Screen.SYNC_CENTER) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Default.CloudSync, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Open Cloud Sync Center")
                         }
                     }
                 }
@@ -21331,6 +20867,36 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
         AppLockSettingsDialog(
             viewModel = viewModel,
             onDismiss = { showSecuritySettingsDialog = false }
+        )
+    }
+
+    if (showSettingsDriveOffConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDriveOffConfirm = false },
+            title = { Text("Turn Off Google Drive?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Google Drive sync and backup will be turned off on this device. Your Firebase Cloud Sync and local data will stay ON and unaffected.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.disconnectGoogleDrive()
+                        showSettingsDriveOffConfirm = false
+                        Toast.makeText(context, "Google Drive turned off. Firebase Cloud Sync remains active.", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(androidx.compose.ui.res.stringResource(com.example.R.string.drive_disconnect_cta))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSettingsDriveOffConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 

@@ -1798,7 +1798,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- Book-to-Book / Business-to-Business / Bank Fund Transfer & Copy/Move ---
+    // --- Book Write Permissions & Copy/Move ---
 
     fun getUserRoleForBusiness(biz: Business?): String {
         if (biz == null || isSuperAdmin.value) return "Boss"
@@ -1853,125 +1853,6 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         return Pair(creatorName, creatorEmail)
-    }
-
-    fun transferFundsBetweenBooks(
-        sourceBookId: Int,
-        sourcePaymentMethod: String,
-        destinationBookId: Int,
-        destinationPaymentMethod: String,
-        amount: Double,
-        category: String = "Fund Transfer",
-        remarks: String = "",
-        timestamp: Long = System.currentTimeMillis(),
-        onResult: (Boolean, String) -> Unit = { _, _ -> }
-    ) {
-        if (amount <= 0.0) {
-            onResult(false, "Please enter an amount greater than zero.")
-            return
-        }
-        val srcBook = allBooks.value.find { it.id == sourceBookId }
-        val dstBook = allBooks.value.find { it.id == destinationBookId }
-        if (srcBook == null || dstBook == null) {
-            onResult(false, "Please choose valid source and destination cashbooks.")
-            return
-        }
-        if (!canWriteToBook(srcBook) || !canWriteToBook(dstBook)) {
-            onResult(false, "Unauthorized: Read-only role cannot transfer funds.")
-            return
-        }
-        val srcMode = sourcePaymentMethod.ifBlank { "Cash" }
-        val dstMode = destinationPaymentMethod.ifBlank { "Cash" }
-        if (srcBook.id == dstBook.id && srcMode.equals(dstMode, ignoreCase = true)) {
-            onResult(false, "Select a different cashbook or a different mode (e.g. Cash to Bank).")
-            return
-        }
-
-        viewModelScope.launch {
-            try {
-                val allBiz = database.ledgerDao().getAllBusinessesList()
-                val srcBiz = allBiz.find { it.id == srcBook.businessId }
-                val dstBiz = allBiz.find { it.id == dstBook.businessId }
-                val isSameBook = srcBook.id == dstBook.id
-                val isCrossBusiness = srcBiz?.id != dstBiz?.id
-
-                val srcLabel = if (isSameBook) srcMode
-                else if (isCrossBusiness && srcBiz != null) "${srcBiz.name} • ${srcBook.name}"
-                else srcBook.name
-
-                val dstLabel = if (isSameBook) dstMode
-                else if (isCrossBusiness && dstBiz != null) "${dstBiz.name} • ${dstBook.name}"
-                else dstBook.name
-
-                val cleanNote = remarks.trim()
-                val outNote = if (isSameBook) {
-                    "Transfer ($srcMode → $dstMode)${if (cleanNote.isNotBlank()) " • $cleanNote" else ""}"
-                } else {
-                    "Transfer to $dstLabel ($dstMode)${if (cleanNote.isNotBlank()) " • $cleanNote" else ""}"
-                }
-                val inNote = if (isSameBook) {
-                    "Transfer ($srcMode → $dstMode)${if (cleanNote.isNotBlank()) " • $cleanNote" else ""}"
-                } else {
-                    "Transfer from $srcLabel ($srcMode)${if (cleanNote.isNotBlank()) " • $cleanNote" else ""}"
-                }
-
-                val (srcCreatorName, srcCreatorEmail) = resolveCreatorIdentityForBusiness(srcBiz)
-                val (dstCreatorName, dstCreatorEmail) = resolveCreatorIdentityForBusiness(dstBiz)
-                val outTs = timestamp
-                val inTs = timestamp + 1L // Distinct millisecond avoids sync key collision in same-book transfers
-                val effectiveCategory = category.trim().ifBlank { "Fund Transfer" }
-
-                syncManager.removeTransactionFromTombstones(outTs)
-                syncManager.removeTransactionFromTombstones(inTs)
-                syncManager.markLocalDbModified()
-
-                val outTx = Transaction(
-                    bookId = srcBook.id,
-                    amount = amount,
-                    type = "OUT",
-                    category = effectiveCategory,
-                    paymentMethod = srcMode,
-                    remarks = outNote,
-                    timestamp = outTs,
-                    isSynced = false,
-                    addedByName = srcCreatorName,
-                    addedByEmail = srcCreatorEmail
-                )
-                val inTx = Transaction(
-                    bookId = dstBook.id,
-                    amount = amount,
-                    type = "IN",
-                    category = effectiveCategory,
-                    paymentMethod = dstMode,
-                    remarks = inNote,
-                    timestamp = inTs,
-                    isSynced = false,
-                    addedByName = dstCreatorName,
-                    addedByEmail = dstCreatorEmail
-                )
-
-                val outId = repository.insertTransaction(outTx).toInt()
-                val inId = repository.insertTransaction(inTx).toInt()
-                val formattedAmt = "Rs. ${String.format("%,.0f", amount)}"
-
-                recordAuditLogForTransaction(
-                    action = "ADDED",
-                    tx = outTx.copy(id = outId),
-                    summary = "Transfer OUT $formattedAmt ($srcLabel → $dstLabel)",
-                    newDetails = formatTxSnapshot(outTx)
-                )
-                recordAuditLogForTransaction(
-                    action = "ADDED",
-                    tx = inTx.copy(id = inId),
-                    summary = "Transfer IN $formattedAmt ($srcLabel → $dstLabel)",
-                    newDetails = formatTxSnapshot(inTx)
-                )
-                triggerCloudSync()
-                onResult(true, "Transferred $formattedAmt from $srcLabel to $dstLabel")
-            } catch (e: Exception) {
-                onResult(false, "Transfer failed: ${e.localizedMessage ?: "Unknown error"}")
-            }
-        }
     }
 
     fun copyOrMoveTransactionsToBook(
