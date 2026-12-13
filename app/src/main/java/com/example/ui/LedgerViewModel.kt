@@ -180,6 +180,12 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     private val _currentUserEmail = MutableStateFlow(syncManager.getEmail().trim().lowercase())
     val currentUserEmail: StateFlow<String> = _currentUserEmail.asStateFlow()
 
+    private val _isStartupAuthVerified = MutableStateFlow(false)
+    val isStartupAuthVerified: StateFlow<Boolean> = _isStartupAuthVerified.asStateFlow()
+
+    private val _startupStatusText = MutableStateFlow("Verifying your session...")
+    val startupStatusText: StateFlow<String> = _startupStatusText.asStateFlow()
+
     @Volatile
     private var pendingCloudSync = false
 
@@ -700,6 +706,49 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                 }
+            }
+        }
+
+        // Verify signed-in session & initial Room workspace state smoothly during launch splash
+        viewModelScope.launch {
+            val startMs = System.currentTimeMillis()
+            try {
+                _startupStatusText.value = "Verifying your session..."
+                val signedIn = syncManager.isUserSignedIn()
+                val superAdmin = syncManager.isSuperAdminLoggedIn()
+                val activeEmail = syncManager.getEmail().trim().lowercase()
+                isUserSignedIn.value = signedIn
+                isSuperAdmin.value = superAdmin
+                _currentUserEmail.value = activeEmail
+
+                val rawBusinesses = kotlinx.coroutines.withTimeoutOrNull(1200L) {
+                    repository.allBusinesses.first()
+                } ?: emptyList()
+                val rawMembers = kotlinx.coroutines.withTimeoutOrNull(600L) {
+                    repository.allTeamMembers.first()
+                } ?: emptyList()
+
+                if (signedIn) {
+                    _startupStatusText.value = "Loading your cashbooks..."
+                    val visible = filterBusinessesForUser(rawBusinesses, activeEmail, superAdmin, rawMembers)
+                    if (visible.isEmpty() && checkIsOnline()) {
+                        _startupStatusText.value = "Syncing cloud cashbooks..."
+                        kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                            syncManager.syncWithCloud(database.ledgerDao())
+                        }
+                    }
+                } else {
+                    _startupStatusText.value = "Preparing workspace..."
+                }
+            } catch (_: Exception) {
+                // Proceed to normal routing on transient startup error
+            } finally {
+                val elapsed = System.currentTimeMillis() - startMs
+                val remaining = (1450L - elapsed).coerceAtLeast(0L)
+                if (remaining > 0L) {
+                    kotlinx.coroutines.delay(remaining)
+                }
+                _isStartupAuthVerified.value = true
             }
         }
 
@@ -1302,6 +1351,24 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun hasSuperAdminMasterPassword(): Boolean = syncManager.hasSuperAdminMasterPassword()
+
+    fun getAdminLockoutRemainingSeconds(): Long = syncManager.getAdminLockoutRemainingSeconds()
+
+    fun claimSuperAdminMasterPassword(initialPass: String): Pair<Boolean, String> {
+        val (ok, msg) = syncManager.claimSuperAdminMasterPassword(initialPass)
+        if (ok) {
+            updateAuthState()
+            _simulatedRole.value = "Boss"
+            globalAccounts.value = syncManager.getGlobalAccounts()
+            viewModelScope.launch {
+                syncManager.registerUserCloud("Super Admin", "admin@cashbook.com", "admin", initialPass.trim())
+                triggerCloudSync()
+            }
+        }
+        return Pair(ok, msg)
+    }
+
     suspend fun loginSuperAdminCloud(user: String, pass: String): Boolean {
         val success = syncManager.loginUserCloud(user, pass)
         if (success) {
@@ -1338,13 +1405,24 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         return success
     }
 
+    fun switchUserAsSuperAdmin(acc: com.example.data.RegisteredAccount): Boolean {
+        if (!isSuperAdmin.value) return false
+        val success = syncManager.switchUserAccountAuthorized(acc)
+        if (success) {
+            updateAuthState()
+            _simulatedRole.value = "Boss"
+            triggerCloudSync()
+        }
+        return success
+    }
+
     fun updateSuperAdminMasterPassword(currentPass: String, newPass: String): Pair<Boolean, String> {
         if (!syncManager.loginSuperAdminWithPassword(currentPass)) {
             return Pair(false, "Current Master Password is incorrect")
         }
         val trimmedNew = newPass.trim()
-        if (trimmedNew.length < 4) {
-            return Pair(false, "New Master Password must be at least 4 characters")
+        if (trimmedNew.length < 6) {
+            return Pair(false, "New Master Password must be at least 6 characters")
         }
         val saved = syncManager.setSuperAdminMasterPassword(trimmedNew)
         if (!saved) {
@@ -1479,6 +1557,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resetPassword(userOrEmail: String, newPass: String): Boolean {
+        if (!syncManager.isSuperAdminLoggedIn() && !syncManager.isUserLoggedIn()) return false
         val success = syncManager.resetPassword(userOrEmail, newPass)
         if (success) {
             viewModelScope.launch {
@@ -1489,6 +1568,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     suspend fun resetPasswordAndLoginCloud(userOrEmail: String, newPass: String): Boolean {
+        if (!syncManager.isSuperAdminLoggedIn() && !syncManager.isUserLoggedIn()) return false
         val cloudSaved = syncManager.resetPasswordCloud(userOrEmail, newPass)
         val localSaved = if (!cloudSaved) syncManager.resetPassword(userOrEmail, newPass) else true
         if (!localSaved) return false
@@ -2379,34 +2459,141 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     // --- PASSCODE / LOCK STATES ---
     private val appPrefs = getApplication<Application>().getSharedPreferences("app_lock_prefs", android.content.Context.MODE_PRIVATE)
 
+    private fun putLockSecret(key: String, value: String) {
+        val cleaned = value.trim()
+        val editor = appPrefs.edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, SecurityHelper.encryptString(cleaned))
+        }
+        editor.apply()
+    }
+
+    private fun getLockSecret(key: String): String {
+        val raw = appPrefs.getString(key, null) ?: return ""
+        if (raw.isBlank()) return ""
+        val decrypted = SecurityHelper.decryptString(raw)
+        if (decrypted.isNotBlank() && !SecurityHelper.isEncrypted(raw)) {
+            val encrypted = SecurityHelper.encryptString(decrypted)
+            if (SecurityHelper.isEncrypted(encrypted)) {
+                appPrefs.edit().putString(key, encrypted).apply()
+            }
+        }
+        return decrypted
+    }
+
+    private fun loadOrMigratePinHash(): String {
+        val existingHash = getLockSecret("app_passcode_hash")
+        if (existingHash.isNotBlank()) return existingHash
+        val legacyPlain = (appPrefs.getString("app_passcode", "") ?: "").trim()
+        if (legacyPlain.isBlank()) return ""
+        val migratedHash = SecurityHelper.hashPin(legacyPlain)
+        putLockSecret("app_passcode_hash", migratedHash)
+        appPrefs.edit().remove("app_passcode").apply()
+        return migratedHash
+    }
+
+    private fun loadOrMigrateSecurityAnswerHash(): String {
+        val existingHash = getLockSecret("security_answer_hash")
+        if (existingHash.isNotBlank()) return existingHash
+        val legacyPlain = (appPrefs.getString("security_answer", "") ?: "").trim()
+        if (legacyPlain.isBlank()) return ""
+        val migratedHash = SecurityHelper.hashSecurityAnswer(legacyPlain)
+        putLockSecret("security_answer_hash", migratedHash)
+        appPrefs.edit().remove("security_answer").apply()
+        return migratedHash
+    }
+
+    private var storedPinHash: String = loadOrMigratePinHash()
+    private var storedAnswerHash: String = loadOrMigrateSecurityAnswerHash()
+    private var suppressAutoLockUntilMs: Long = 0L
+
+    private fun computePinLockoutRemaining(): Long {
+        val until = appPrefs.getLong("pin_lockout_until_ms", 0L)
+        val remainingMs = until - System.currentTimeMillis()
+        return if (remainingMs > 0L) (remainingMs + 999L) / 1000L else 0L
+    }
+
+    private fun recordPinFailure() {
+        val fails = appPrefs.getInt("pin_failed_attempts", 0) + 1
+        val editor = appPrefs.edit().putInt("pin_failed_attempts", fails)
+        if (fails >= 5) {
+            val cooldownMs = when {
+                fails >= 8 -> 120_000L
+                fails >= 6 -> 60_000L
+                else -> 30_000L
+            }
+            editor.putLong("pin_lockout_until_ms", System.currentTimeMillis() + cooldownMs)
+        }
+        editor.apply()
+        _pinLockoutRemainingSeconds.value = computePinLockoutRemaining()
+    }
+
+    private fun clearPinFailures() {
+        appPrefs.edit()
+            .remove("pin_failed_attempts")
+            .remove("pin_lockout_until_ms")
+            .apply()
+        _pinLockoutRemainingSeconds.value = 0L
+    }
+
     private val _isAppLockEnabled = MutableStateFlow(appPrefs.getBoolean("is_lock_enabled", false))
     val isAppLockEnabled: StateFlow<Boolean> = _isAppLockEnabled.asStateFlow()
-
-    private val _appPasscode = MutableStateFlow(appPrefs.getString("app_passcode", "") ?: "")
-    val appPasscode: StateFlow<String> = _appPasscode.asStateFlow()
 
     private val _securityQuestion = MutableStateFlow(appPrefs.getString("security_question", "What was your first business name?") ?: "What was your first business name?")
     val securityQuestion: StateFlow<String> = _securityQuestion.asStateFlow()
 
-    private val _securityAnswer = MutableStateFlow(appPrefs.getString("security_answer", "") ?: "")
-    val securityAnswer: StateFlow<String> = _securityAnswer.asStateFlow()
-
     private val _isBiometricEnabled = MutableStateFlow(appPrefs.getBoolean("is_biometric_enabled", false))
     val isBiometricEnabled: StateFlow<Boolean> = _isBiometricEnabled.asStateFlow()
+
+    private val _isScreenShieldEnabled = MutableStateFlow(appPrefs.getBoolean("is_screen_shield_enabled", false))
+    val isScreenShieldEnabled: StateFlow<Boolean> = _isScreenShieldEnabled.asStateFlow()
+
+    private val _pinLockoutRemainingSeconds = MutableStateFlow(computePinLockoutRemaining())
+    val pinLockoutRemainingSeconds: StateFlow<Long> = _pinLockoutRemainingSeconds.asStateFlow()
 
     // Initially, if app lock is enabled, we start in locked state (false). Otherwise, we start unlocked (true).
     private val _isAppUnlocked = MutableStateFlow(!appPrefs.getBoolean("is_lock_enabled", false))
     val isAppUnlocked: StateFlow<Boolean> = _isAppUnlocked.asStateFlow()
 
+    fun refreshPinLockoutRemaining(): Long {
+        val rem = computePinLockoutRemaining()
+        _pinLockoutRemainingSeconds.value = rem
+        return rem
+    }
+
+    fun suppressNextAutoLock(durationMs: Long = 15_000L) {
+        suppressAutoLockUntilMs = System.currentTimeMillis() + durationMs
+    }
+
+    fun onAppBackgrounded() {
+        if (_isAppLockEnabled.value && System.currentTimeMillis() > suppressAutoLockUntilMs) {
+            _isAppUnlocked.value = false
+        }
+    }
+
+    fun setScreenShieldEnabled(enabled: Boolean) {
+        appPrefs.edit().putBoolean("is_screen_shield_enabled", enabled).apply()
+        _isScreenShieldEnabled.value = enabled
+    }
+
     fun unlockApp(enteredPin: String): Boolean {
-        if (enteredPin == _appPasscode.value) {
+        if (refreshPinLockoutRemaining() > 0L) {
+            return false
+        }
+        val trimmed = enteredPin.trim()
+        if (trimmed.length == 4 && SecurityHelper.verifyPin(trimmed, storedPinHash)) {
+            clearPinFailures()
             _isAppUnlocked.value = true
             return true
         }
+        recordPinFailure()
         return false
     }
 
     fun unlockAppWithBiometric() {
+        clearPinFailures()
         _isAppUnlocked.value = true
     }
 
@@ -2422,50 +2609,74 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun resetPasscodeViaSecurityAnswer(answer: String, newPin: String): Boolean {
-        if (answer.trim().equals(_securityAnswer.value.trim(), ignoreCase = true)) {
-            appPrefs.edit().apply {
-                putString("app_passcode", newPin)
-                apply()
-            }
-            _appPasscode.value = newPin
+        if (refreshPinLockoutRemaining() > 0L) {
+            return false
+        }
+        val trimmedPin = newPin.trim()
+        if (trimmedPin.length != 4 || !trimmedPin.all { it.isDigit() }) {
+            return false
+        }
+        if (SecurityHelper.verifySecurityAnswer(answer, storedAnswerHash)) {
+            val newPinHash = SecurityHelper.hashPin(trimmedPin)
+            storedPinHash = newPinHash
+            putLockSecret("app_passcode_hash", newPinHash)
+            appPrefs.edit().remove("app_passcode").apply()
+            clearPinFailures()
             _isAppUnlocked.value = true
             return true
         }
+        recordPinFailure()
         return false
     }
 
     fun enableAppLock(pin: String, question: String, answer: String, enableBiometric: Boolean = _isBiometricEnabled.value) {
+        val pinHash = SecurityHelper.hashPin(pin.trim())
+        val answerHash = SecurityHelper.hashSecurityAnswer(answer.trim())
+        storedPinHash = pinHash
+        storedAnswerHash = answerHash
+        putLockSecret("app_passcode_hash", pinHash)
+        putLockSecret("security_answer_hash", answerHash)
         appPrefs.edit().apply {
             putBoolean("is_lock_enabled", true)
             putBoolean("is_biometric_enabled", enableBiometric)
-            putString("app_passcode", pin)
             putString("security_question", question)
-            putString("security_answer", answer)
+            remove("app_passcode")
+            remove("security_answer")
             apply()
         }
+        clearPinFailures()
         _isAppLockEnabled.value = true
         _isBiometricEnabled.value = enableBiometric
-        _appPasscode.value = pin
         _securityQuestion.value = question
-        _securityAnswer.value = answer
         _isAppUnlocked.value = true // unlocked immediately when set up
     }
 
-    fun disableAppLock() {
+    fun verifyCurrentPin(candidatePin: String): Boolean {
+        return SecurityHelper.verifyPin(candidatePin.trim(), storedPinHash)
+    }
+
+    fun disableAppLock(currentPin: String = "", biometricVerified: Boolean = false): Boolean {
+        if (_isAppLockEnabled.value && !biometricVerified && !SecurityHelper.verifyPin(currentPin.trim(), storedPinHash)) {
+            return false
+        }
         appPrefs.edit().apply {
             putBoolean("is_lock_enabled", false)
             putBoolean("is_biometric_enabled", false)
-            putString("app_passcode", "")
             putString("security_question", "")
-            putString("security_answer", "")
+            remove("app_passcode")
+            remove("security_answer")
+            remove("app_passcode_hash")
+            remove("security_answer_hash")
             apply()
         }
+        clearPinFailures()
+        storedPinHash = ""
+        storedAnswerHash = ""
         _isAppLockEnabled.value = false
         _isBiometricEnabled.value = false
-        _appPasscode.value = ""
         _securityQuestion.value = ""
-        _securityAnswer.value = ""
         _isAppUnlocked.value = true
+        return true
     }
 
     // --- WASOOLI (COLLECTION DUE DATES) PER BOOK ---

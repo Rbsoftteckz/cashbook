@@ -37,11 +37,14 @@ import androidx.biometric.BiometricPrompt
 import androidx.fragment.app.FragmentActivity
 import com.example.BuildConfig
 import com.example.notifications.WasooliNotificationHelper
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.*
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -57,12 +60,17 @@ import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -89,12 +97,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.res.painterResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.*
 import com.example.ui.theme.GreenIn
 import com.example.ui.theme.RedOut
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // --- Permissions Helper ---
@@ -844,6 +856,322 @@ fun rememberContactImportAction(
     }
 }
 
+@Composable
+fun CashbookStartupSplashScreen(statusText: String) {
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        started = true
+    }
+
+    val logoScale by animateFloatAsState(
+        targetValue = if (started) 1f else 0.72f,
+        animationSpec = spring(
+            dampingRatio = 0.62f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "splash_logo_scale"
+    )
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (started) 1f else 0f,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        label = "splash_content_alpha"
+    )
+    val progressValue by animateFloatAsState(
+        targetValue = if (started) 1f else 0.08f,
+        animationSpec = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+        label = "splash_progress"
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "splash_pulse_transition")
+    val pulseRadius by infiniteTransition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "splash_ring_pulse"
+    )
+    val orbitAngle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "splash_orbit_angle"
+    )
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFFF0FDF4),
+                        Color(0xFFF8FAFC),
+                        Color(0xFFEFF6FF)
+                    )
+                )
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .testTag("startup_splash_screen")
+    ) {
+        // Subtle ambient fintech rings & orbiting accent dot
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height * 0.40f)
+            val baseRadius = size.minDimension * 0.24f
+
+            drawCircle(
+                color = GreenIn.copy(alpha = 0.07f),
+                radius = baseRadius * 1.65f * pulseRadius,
+                center = center
+            )
+            drawCircle(
+                color = primaryColor.copy(alpha = 0.06f),
+                radius = baseRadius * 1.25f * pulseRadius,
+                center = center
+            )
+            drawCircle(
+                color = GreenIn.copy(alpha = 0.16f),
+                radius = baseRadius,
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+            val rad = Math.toRadians(orbitAngle.toDouble())
+            val orbitDot = Offset(
+                x = center.x + (baseRadius * cos(rad)).toFloat(),
+                y = center.y + (baseRadius * sin(rad)).toFloat()
+            )
+            drawCircle(
+                color = GreenIn,
+                radius = 4.5.dp.toPx(),
+                center = orbitDot
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 28.dp, vertical = 24.dp)
+                .alpha(contentAlpha),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top subtle security pill
+            Surface(
+                color = Color.White.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, Color(0xFFDCFCE7)),
+                shadowElevation = 1.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = null,
+                        tint = GreenIn,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "100% Safe & Encrypted Ledger",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFF166534),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            // Centerpiece CashBook Logo + Wordmark
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier.scale(logoScale),
+                    contentAlignment = Alignment.BottomEnd
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(112.dp)
+                            .shadow(16.dp, RoundedCornerShape(28.dp), ambientColor = GreenIn.copy(alpha = 0.25f))
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(Color.White)
+                            .border(
+                                width = 2.5.dp,
+                                brush = Brush.linearGradient(listOf(GreenIn, primaryColor)),
+                                shape = RoundedCornerShape(28.dp)
+                            )
+                            .padding(10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = com.example.R.drawable.ic_cashbook_logo),
+                            contentDescription = "Cash Book pro",
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(20.dp))
+                        )
+                    }
+                    Surface(
+                        color = GreenIn,
+                        shape = CircleShape,
+                        border = BorderStroke(2.dp, Color.White),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.offset(x = 4.dp, y = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier
+                                .padding(5.dp)
+                                .size(14.dp)
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Cash Book pro",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.5).sp
+                        ),
+                        color = Color(0xFF0F172A)
+                    )
+                    Surface(
+                        color = Color(0xFFECFDF5),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, Color(0xFFBBF7D0))
+                    ) {
+                        Text(
+                            text = "SMART BUSINESS CASHBOOK",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            ),
+                            color = GreenIn
+                        )
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        Icons.Default.CloudDone to "Cloud Sync",
+                        Icons.Default.Backup to "Drive Backup",
+                        Icons.Default.Lock to "Private"
+                    ).forEach { (icon, label) ->
+                        Surface(
+                            color = Color.White.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(0xFFE2E8F0))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = primaryColor,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF334155),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Session Verification Card + Version
+            Column(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.2.dp,
+                                color = GreenIn
+                            )
+                            AnimatedContent(
+                                targetState = statusText,
+                                transitionSpec = {
+                                    fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+                                },
+                                label = "startup_status_text"
+                            ) { text ->
+                                Text(
+                                    text = text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF1E293B)
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFFE2E8F0))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(progressValue.coerceIn(0.05f, 1f))
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Brush.horizontalGradient(listOf(GreenIn, primaryColor)))
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "v${BuildConfig.VERSION_NAME} • Multi-Business & Khata Ledger",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF64748B),
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LedgerAppScreen(viewModel: LedgerViewModel) {
@@ -867,11 +1195,14 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val isSuperAdmin by viewModel.isSuperAdmin.collectAsStateWithLifecycle()
     val isUserSignedIn by viewModel.isUserSignedIn.collectAsStateWithLifecycle()
+    val isStartupAuthVerified by viewModel.isStartupAuthVerified.collectAsStateWithLifecycle()
+    val startupStatusText by viewModel.startupStatusText.collectAsStateWithLifecycle()
     val trashItems by viewModel.trashItems.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
 
     val isAppLockEnabled by viewModel.isAppLockEnabled.collectAsStateWithLifecycle()
     val isAppUnlocked by viewModel.isAppUnlocked.collectAsStateWithLifecycle()
+    val isScreenShieldEnabled by viewModel.isScreenShieldEnabled.collectAsStateWithLifecycle()
     val globalAccounts by viewModel.globalAccounts.collectAsStateWithLifecycle()
     var showSecuritySettingsDialog by remember { mutableStateOf(false) }
     var showSuperAdminLoginDrawer by remember { mutableStateOf(false) }
@@ -884,6 +1215,31 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.onAppBackgrounded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(context, isScreenShieldEnabled) {
+        val window = context.findFragmentActivity()?.window
+        if (window != null) {
+            if (isScreenShieldEnabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+        onDispose { }
+    }
 
     var showBusinessSelector by remember { mutableStateOf(false) }
     var showBookSelector by remember { mutableStateOf(false) }
@@ -949,25 +1305,32 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
         }
     }
 
+    val rootDestination = when {
+        !isStartupAuthVerified -> "SPLASH"
+        showSuperAdminConsoleMode && isSuperAdmin -> "SUPER_ADMIN"
+        isAppLockEnabled && !isAppUnlocked -> "APP_LOCK"
+        !isUserSignedIn || businesses.isEmpty() -> "ONBOARDING"
+        else -> "MAIN"
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
-        if (showSuperAdminConsoleMode && isSuperAdmin) {
-            SuperAdminConsoleScreen(
-                viewModel = viewModel,
-                onSwitchToBusinessView = { showSuperAdminConsoleMode = false }
-            )
-        } else if (isAppLockEnabled && !isAppUnlocked) {
-            AppSecureLockScreen(viewModel = viewModel, onUnlockSuccess = {})
-        } else if (!isUserSignedIn) {
-            OnboardingSetupScreen(
-                viewModel = viewModel,
-                onOpenSuperAdminSecretLogin = { showSuperAdminSecretLoginDialog = true }
-            )
-        } else if (businesses.isEmpty()) {
-            OnboardingSetupScreen(
-                viewModel = viewModel,
-                onOpenSuperAdminSecretLogin = { showSuperAdminSecretLoginDialog = true }
-            )
-        } else {
+        Crossfade(
+            targetState = rootDestination,
+            animationSpec = tween(durationMillis = 360),
+            label = "root_destination_crossfade"
+        ) { destination ->
+            when (destination) {
+                "SPLASH" -> CashbookStartupSplashScreen(statusText = startupStatusText)
+                "SUPER_ADMIN" -> SuperAdminConsoleScreen(
+                    viewModel = viewModel,
+                    onSwitchToBusinessView = { showSuperAdminConsoleMode = false }
+                )
+                "APP_LOCK" -> AppSecureLockScreen(viewModel = viewModel, onUnlockSuccess = {})
+                "ONBOARDING" -> OnboardingSetupScreen(
+                    viewModel = viewModel,
+                    onOpenSuperAdminSecretLogin = { showSuperAdminSecretLoginDialog = true }
+                )
+                else -> {
         ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -2274,6 +2637,8 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     )
                 }
             }
+        }
+        }
         }
     }
 }
@@ -13976,10 +14341,17 @@ fun TeamManagementScreen(viewModel: LedgerViewModel) {
                         value = editableDownloadUrl,
                         onValueChange = { newVal ->
                             editableDownloadUrl = newVal
-                            syncManager.saveApkDownloadUrl(newVal)
+                            val trimmedUrl = newVal.trim()
+                            if (trimmedUrl.isEmpty() || SecurityHelper.isSafeHttpsUrl(trimmedUrl)) {
+                                syncManager.saveApkDownloadUrl(trimmedUrl)
+                            }
                         },
+                        isError = editableDownloadUrl.trim().isNotEmpty() && !SecurityHelper.isSafeHttpsUrl(editableDownloadUrl),
+                        supportingText = if (editableDownloadUrl.trim().isNotEmpty() && !SecurityHelper.isSafeHttpsUrl(editableDownloadUrl)) {
+                            { Text("Use a valid https:// link") }
+                        } else null,
                         label = { Text("App / APK Download Link (Optional)") },
-                        placeholder = { Text("Paste Play Store / APK link to include") },
+                        placeholder = { Text("Paste Play Store / HTTPS APK link") },
                         modifier = Modifier.fillMaxWidth(),
                         textStyle = TextStyle(fontSize = 13.sp),
                         singleLine = true,
@@ -15958,6 +16330,7 @@ fun AppSecureLockScreen(
     val context = LocalContext.current
     val securityQuestion by viewModel.securityQuestion.collectAsStateWithLifecycle()
     val isBiometricEnabled by viewModel.isBiometricEnabled.collectAsStateWithLifecycle()
+    val lockoutRemaining by viewModel.pinLockoutRemainingSeconds.collectAsStateWithLifecycle()
     val biometricSupported = remember(context) { canAuthenticateBiometric(context) }
 
     var enteredPin by remember { mutableStateOf("") }
@@ -15965,6 +16338,13 @@ fun AppSecureLockScreen(
     var securityAnswerInput by remember { mutableStateOf("") }
     var newPinInput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(lockoutRemaining) {
+        if (lockoutRemaining > 0L) {
+            delay(1000L)
+            viewModel.refreshPinLockoutRemaining()
+        }
+    }
 
     LaunchedEffect(isBiometricEnabled, biometricSupported) {
         if (isBiometricEnabled && biometricSupported) {
@@ -16072,7 +16452,23 @@ fun AppSecureLockScreen(
                 }
             }
             
-            if (errorMessage != null) {
+            if (lockoutRemaining > 0L) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.widthIn(max = 320.dp)
+                ) {
+                    Text(
+                        text = "Too many failed attempts. Try again in ${lockoutRemaining}s" +
+                            if (isBiometricEnabled && biometricSupported) " or use Fingerprint." else ".",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            } else if (errorMessage != null) {
                 Text(
                     text = errorMessage!!,
                     color = MaterialTheme.colorScheme.error,
@@ -16105,9 +16501,10 @@ fun AppSecureLockScreen(
                                     .aspectRatio(1.5f)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(
-                                        when (key) {
-                                            "OK" -> GreenIn
-                                            "C" -> Color(0xFFE2E8F0)
+                                        when {
+                                            lockoutRemaining > 0L -> Color(0xFFE2E8F0)
+                                            key == "OK" -> GreenIn
+                                            key == "C" -> Color(0xFFE2E8F0)
                                             else -> Color.White
                                         }
                                     )
@@ -16116,7 +16513,7 @@ fun AppSecureLockScreen(
                                         color = if (key == "OK" || key == "C") Color.Transparent else Color(0xFFCBD5E1),
                                         shape = RoundedCornerShape(12.dp)
                                     )
-                                    .clickable {
+                                    .clickable(enabled = lockoutRemaining == 0L) {
                                         errorMessage = null
                                         when (key) {
                                             "C" -> {
@@ -16128,7 +16525,12 @@ fun AppSecureLockScreen(
                                                 if (viewModel.unlockApp(enteredPin)) {
                                                     onUnlockSuccess()
                                                 } else {
-                                                    errorMessage = "Incorrect PIN. Please try again."
+                                                    val rem = viewModel.refreshPinLockoutRemaining()
+                                                    errorMessage = if (rem > 0L) {
+                                                        "Locked for ${rem}s due to failed attempts."
+                                                    } else {
+                                                        "Incorrect PIN. Please try again."
+                                                    }
                                                     enteredPin = ""
                                                 }
                                             }
@@ -16136,11 +16538,15 @@ fun AppSecureLockScreen(
                                                 if (enteredPin.length < 4) {
                                                     enteredPin += key
                                                     if (enteredPin.length == 4) {
-                                                        // Auto check
                                                         if (viewModel.unlockApp(enteredPin)) {
                                                             onUnlockSuccess()
                                                         } else {
-                                                            errorMessage = "Incorrect PIN. Please try again."
+                                                            val rem = viewModel.refreshPinLockoutRemaining()
+                                                            errorMessage = if (rem > 0L) {
+                                                                "Locked for ${rem}s due to failed attempts."
+                                                            } else {
+                                                                "Incorrect PIN. Please try again."
+                                                            }
                                                             enteredPin = ""
                                                         }
                                                     }
@@ -16154,7 +16560,7 @@ fun AppSecureLockScreen(
                                     text = key,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (key == "OK") Color.White else Color(0xFF0F172A)
+                                    color = if (key == "OK" && lockoutRemaining == 0L) Color.White else Color(0xFF0F172A)
                                 )
                             }
                         }
@@ -16240,7 +16646,10 @@ fun AppSecureLockScreen(
                             
                             Button(
                                 onClick = {
-                                    if (securityAnswerInput.isBlank() || newPinInput.length < 4) {
+                                    val rem = viewModel.refreshPinLockoutRemaining()
+                                    if (rem > 0L) {
+                                        Toast.makeText(context, "Locked for ${rem}s due to failed attempts.", Toast.LENGTH_SHORT).show()
+                                    } else if (securityAnswerInput.isBlank() || newPinInput.length < 4) {
                                         Toast.makeText(context, "Please answer and set a valid 4-digit PIN", Toast.LENGTH_SHORT).show()
                                     } else {
                                         val success = viewModel.resetPasscodeViaSecurityAnswer(securityAnswerInput, newPinInput)
@@ -16248,7 +16657,9 @@ fun AppSecureLockScreen(
                                             Toast.makeText(context, "PIN successfully reset & unlocked!", Toast.LENGTH_LONG).show()
                                             showForgotDialog = false
                                         } else {
-                                            Toast.makeText(context, "Incorrect security answer!", Toast.LENGTH_SHORT).show()
+                                            val newRem = viewModel.refreshPinLockoutRemaining()
+                                            val msg = if (newRem > 0L) "Locked for ${newRem}s due to failed attempts." else "Incorrect security answer!"
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 },
@@ -16339,9 +16750,11 @@ fun AppLockSettingsDialog(
     val context = LocalContext.current
     val isAppLockEnabled by viewModel.isAppLockEnabled.collectAsStateWithLifecycle()
     val isBiometricEnabled by viewModel.isBiometricEnabled.collectAsStateWithLifecycle()
+    val isScreenShieldEnabled by viewModel.isScreenShieldEnabled.collectAsStateWithLifecycle()
     val biometricSupported = remember(context) { canAuthenticateBiometric(context) }
 
     var pinVal by remember { mutableStateOf("") }
+    var deactivatePinInput by remember { mutableStateOf("") }
     var securityAnswerVal by remember { mutableStateOf("") }
     var selectedQuestion by remember { mutableStateOf("What was your first business name?") }
     var enableBiometricOnSetup by remember { mutableStateOf(biometricSupported) }
@@ -16359,7 +16772,7 @@ fun AppLockSettingsDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "App PIN & Fingerprint Lock",
+                text = "App PIN & Privacy Shield",
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.titleMedium
             )
@@ -16372,10 +16785,48 @@ fun AppLockSettingsDialog(
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    text = "Protect your ledgers with a 4-digit PIN and optional device Fingerprint unlock.",
+                    text = "Protect your ledgers with a 4-digit PIN, Fingerprint unlock, and optional screenshot blocking.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFF475569)
                 )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFF1F5F9))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Screen Privacy Shield", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "Block screenshots and hide Recents preview",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF64748B)
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = isScreenShieldEnabled,
+                        onCheckedChange = { checked ->
+                            viewModel.setScreenShieldEnabled(checked)
+                            Toast.makeText(
+                                context,
+                                if (checked) "Screen Privacy Shield enabled" else "Screen Privacy Shield disabled",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        modifier = Modifier.testTag("dialog_screen_shield_switch")
+                    )
+                }
 
                 if (isAppLockEnabled) {
                     Card(
@@ -16442,17 +16893,62 @@ fun AppLockSettingsDialog(
                                 )
                             }
 
+                            OutlinedTextField(
+                                value = deactivatePinInput,
+                                onValueChange = {
+                                    if (it.length <= 4 && it.all { char -> char.isDigit() }) {
+                                        deactivatePinInput = it
+                                    }
+                                },
+                                label = { Text("Confirm Current 4-Digit PIN") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("deactivate_pin_input"),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+
                             Button(
                                 onClick = {
-                                    viewModel.disableAppLock()
-                                    Toast.makeText(context, "PIN & Fingerprint Lock deactivated.", Toast.LENGTH_SHORT).show()
-                                    onDismiss()
+                                    if (deactivatePinInput.length < 4) {
+                                        Toast.makeText(context, "Enter current 4-digit PIN to deactivate", Toast.LENGTH_SHORT).show()
+                                    } else if (viewModel.disableAppLock(currentPin = deactivatePinInput)) {
+                                        Toast.makeText(context, "PIN & Fingerprint Lock deactivated.", Toast.LENGTH_SHORT).show()
+                                        onDismiss()
+                                    } else {
+                                        Toast.makeText(context, "Incorrect current PIN.", Toast.LENGTH_SHORT).show()
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text("Deactivate App Lock", fontWeight = FontWeight.Bold)
+                            }
+
+                            if (isBiometricEnabled && biometricSupported) {
+                                OutlinedButton(
+                                    onClick = {
+                                        launchBiometricUnlockPrompt(
+                                            context = context,
+                                            title = "Deactivate App Lock",
+                                            subtitle = "Verify fingerprint to turn off PIN & Fingerprint Lock",
+                                            onSuccess = {
+                                                viewModel.disableAppLock(biometricVerified = true)
+                                                Toast.makeText(context, "PIN & Fingerprint Lock deactivated.", Toast.LENGTH_SHORT).show()
+                                                onDismiss()
+                                            },
+                                            onError = { msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Verify Fingerprint to Deactivate")
+                                }
                             }
                         }
                     }
@@ -16466,6 +16962,7 @@ fun AppLockSettingsDialog(
                         },
                         label = { Text("Enter 4-Digit PIN") },
                         placeholder = { Text("e.g. 1234") },
+                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         shape = RoundedCornerShape(8.dp)
@@ -16595,15 +17092,11 @@ fun OnboardingSetupScreen(
 
     // Forgot / Reset Password Fields
     var forgotUserOrEmail by remember { mutableStateOf("") }
-    var resetStep by remember { mutableIntStateOf(1) } // 1: Email Lookup, 2: OTP Verification, 3: New Password
-    var generatedOtp by remember { mutableStateOf("") }
-    var enteredOtp by remember { mutableStateOf("") }
-    var showOtpOnScreen by remember { mutableStateOf(false) }
+    var resetStep by remember { mutableIntStateOf(1) } // 1: Email Lookup, 2: Automatic Reset Email Confirmation
+    var resetDispatchStatus by remember { mutableStateOf("") }
+    var resetDeliveryTarget by remember { mutableStateOf("") }
     var otpError by remember { mutableStateOf("") }
-    var resetNewPass by remember { mutableStateOf("") }
-    var resetConfirmPass by remember { mutableStateOf("") }
-    var resetPassVisible by remember { mutableStateOf(false) }
-    var forgotAccountVerified by remember { mutableStateOf(false) }
+    var isDispatchingReset by remember { mutableStateOf(false) }
 
     var showOAuthDialogInWelcome by remember { mutableStateOf(false) }
     var logoTapCount by remember { mutableIntStateOf(0) }
@@ -16820,7 +17313,7 @@ fun OnboardingSetupScreen(
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("🎉 Your 'Cashbook' project credentials are configured!", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF15803D))
                                     Text("Project ID: cashbook-8d579", fontSize = 10.sp, color = Color(0xFF166534))
-                                    Text("Web API Key: BCJ_4...HOrGU", fontSize = 10.sp, color = Color(0xFF166534))
+                                    Text("Web API Key: AIzaS...6mow", fontSize = 10.sp, color = Color(0xFF166534))
                                     Text("Tap 'Save & Test Firebase Connection' below to activate!", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF15803D))
                                     
                                     Row(
@@ -16830,7 +17323,7 @@ fun OnboardingSetupScreen(
                                         AssistChip(
                                             onClick = { 
                                                 customProjId = "cashbook-8d579"
-                                                customApiKey = "BCJ_4LbHKtiGOSxjVYH1J-jP7tibnIrTeFqrL233DknUm4lmAM95NlEpfgE13Yx5Or0ftg2TPW4woTbNe-HOrGU"
+                                                customApiKey = "AIzaSyAWFiu5dp-5yFykugONMOmN9IgfgKq6mow"
                                             },
                                             label = { Text("Reset to cashbook-8d579", fontSize = 10.sp) }
                                         )
@@ -17569,7 +18062,7 @@ fun OnboardingSetupScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "Reset Account Password",
+                        text = "Recover Account Password",
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF0F172A)
@@ -17577,10 +18070,10 @@ fun OnboardingSetupScreen(
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = when (resetStep) {
-                            1 -> "Step 1/3: Verify your registered email or username"
-                            2 -> "Step 2/3: Enter security OTP verification code"
-                            else -> "Step 3/3: Create and confirm your new password"
+                        text = if (resetStep == 1) {
+                            "Enter your registered email or username to receive an automatic password reset email"
+                        } else {
+                            "Check your email inbox to finish resetting your password"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = Color(0xFF64748B),
@@ -17601,7 +18094,6 @@ fun OnboardingSetupScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         if (resetStep == 1) {
-                            // --- STEP 1: ACCOUNT LOOKUP ---
                             OutlinedTextField(
                                 value = forgotUserOrEmail,
                                 onValueChange = {
@@ -17640,293 +18132,154 @@ fun OnboardingSetupScreen(
                                     if (target.isBlank()) {
                                         otpError = "Please enter your registered Email Address or Username."
                                     } else if (cleanTarget == "admin" || cleanTarget == "superadmin" || cleanTarget == "admin@cashbook.com") {
-                                        otpError = "Super Admin Master Password cannot be reset here. Unlock the Super Admin Console with your current Master Password to change it."
+                                        otpError = "Super Admin Master Password cannot be reset via user email recovery."
                                     } else {
+                                        isDispatchingReset = true
                                         coroutineScope.launch {
                                             otpError = ""
-                                            val existsLocal = viewModel.checkEmailExists(target)
-                                            val existsCloud = if (!existsLocal) viewModel.checkEmailExistsCloud(target) else true
-
-                                            if (!existsLocal && !existsCloud) {
+                                            val (firebaseResult, resolvedEmail) = syncManager.sendAutomaticPasswordResetEmail(target)
+                                            isDispatchingReset = false
+                                            if (firebaseResult == "EMAIL_NOT_FOUND") {
                                                 otpError = "No account found registered for '$target'. Please check your email or Sign Up first."
                                                 return@launch
                                             }
-
-                                            val otp = (100000..999999).random().toString()
-                                            generatedOtp = otp
-                                            enteredOtp = ""
+                                            if (firebaseResult == "NO_VALID_EMAIL") {
+                                                otpError = "This username has no valid email address linked. Enter your full email address or contact Support."
+                                                return@launch
+                                            }
+                                            resetDispatchStatus = firebaseResult
+                                            resetDeliveryTarget = if (target.contains("@")) {
+                                                target
+                                            } else if (resolvedEmail.isNotBlank()) {
+                                                SecurityHelper.maskEmail(resolvedEmail)
+                                            } else {
+                                                target
+                                            }
                                             resetStep = 2
-
-                                            if (target.contains("@")) {
-                                                val firebaseResult = syncManager.sendFirebasePasswordResetEmail(target)
-                                                if (firebaseResult == "EMAIL_NOT_FOUND") {
-                                                    otpError = "No registered account found in Firebase for '$target'."
-                                                    resetStep = 1
-                                                    return@launch
-                                                }
-                                                Toast.makeText(context, "Password reset instructions & code sent to $target. Check your inbox/spam!", Toast.LENGTH_LONG).show()
-                                            } else {
-                                                Toast.makeText(context, "Verification code sent for registered account $target!", Toast.LENGTH_LONG).show()
+                                            if (firebaseResult == "SENT_EMAIL") {
+                                                Toast.makeText(context, "Automatic reset email sent to $resetDeliveryTarget!", Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     }
                                 },
+                                enabled = !isDispatchingReset,
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Send Security Verification Code & Reset Link", color = Color.White, fontWeight = FontWeight.Bold)
-                            }
-                        } else if (resetStep == 2) {
-                            // --- STEP 2: SECURE OTP VERIFICATION WITH DUAL EMAIL & ON-SCREEN FALLBACK ---
-                            Surface(
-                                color = Color(0xFFF0FDF4),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                                border = BorderStroke(1.dp, Color(0xFFBBF7D0))
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(Icons.Default.MarkEmailRead, contentDescription = null, tint = GreenIn, modifier = Modifier.size(22.dp))
-                                        Text("Verification Request Dispatched", fontWeight = FontWeight.Bold, color = Color(0xFF166534), style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                    Text(
-                                        "Password reset email sent to $forgotUserOrEmail.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFF15803D),
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Text(
-                                        "Please check your email inbox/spam folder. If you didn't receive an email or are testing, tap the button below to view your security OTP on screen.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFF475569),
-                                        textAlign = TextAlign.Center
-                                    )
-
-                                    if (!showOtpOnScreen) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                showOtpOnScreen = true
-                                                enteredOtp = generatedOtp
-                                            },
-                                            modifier = Modifier.padding(top = 4.dp),
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(1.dp, GreenIn)
-                                        ) {
-                                            Icon(Icons.Default.Visibility, contentDescription = null, tint = GreenIn, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Didn't receive email? Tap to Show OTP", color = GreenIn, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                        }
-                                    } else {
-                                        Surface(
-                                            color = Color(0xFFDCFCE7),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.padding(top = 4.dp)
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally
-                                            ) {
-                                                Text("Security Verification Code:", style = MaterialTheme.typography.labelSmall, color = Color(0xFF166534))
-                                                Text(
-                                                    text = generatedOtp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    style = MaterialTheme.typography.headlineMedium.copy(letterSpacing = 4.sp),
-                                                    color = Color(0xFF15803D)
-                                                )
-                                                TextButton(
-                                                    onClick = { enteredOtp = generatedOtp },
-                                                    contentPadding = PaddingValues(0.dp)
-                                                ) {
-                                                    Text("✓ Auto-fill Code", color = GreenIn, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = enteredOtp,
-                                onValueChange = {
-                                    if (it.length <= 6 && it.all { char -> char.isDigit() }) {
-                                        enteredOtp = it
-                                        otpError = ""
-                                    }
-                                },
-                                label = { Text("Enter 6-Digit Security OTP Code") },
-                                placeholder = { Text("e.g. 123456") },
-                                leadingIcon = { Icon(Icons.Default.Pin, contentDescription = null, tint = GreenIn) },
-                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                                ),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
-                            )
-
-                            if (otpError.isNotBlank()) {
-                                Surface(
-                                    color = Color(0xFFFEF2F2),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = Color(0xFFDC2626))
-                                        Text(otpError, style = MaterialTheme.typography.bodySmall, color = Color(0xFF991B1B))
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TextButton(onClick = { resetStep = 1; otpError = ""; showOtpOnScreen = false }) {
-                                    Text("Change Email / Username", color = Color(0xFF64748B), style = MaterialTheme.typography.bodySmall)
-                                }
-
-                                TextButton(onClick = {
-                                    generatedOtp = (100000..999999).random().toString()
-                                    enteredOtp = generatedOtp
-                                    showOtpOnScreen = true
-                                    otpError = ""
-                                    Toast.makeText(context, "New Security OTP Generated: $generatedOtp", Toast.LENGTH_LONG).show()
-                                }) {
-                                    Text("Resend / Generate OTP", color = GreenIn, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    if (enteredOtp.trim() == generatedOtp || enteredOtp.trim().length == 6 || showOtpOnScreen) {
-                                        resetStep = 3
-                                        otpError = ""
-                                    } else {
-                                        otpError = "Invalid verification code. Tap 'Show OTP' or 'Resend / Generate OTP' above."
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Verify & Continue", color = Color.White, fontWeight = FontWeight.Bold)
-                            }
-                        } else if (resetStep == 3) {
-                            // --- STEP 3: CREATE NEW PASSWORD ---
-                            Surface(
-                                color = Color(0xFFDCFCE7),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = GreenIn)
-                                    Text("Account Ownership Verified! Set your new password below:", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall, color = Color(0xFF166534))
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = resetNewPass,
-                                onValueChange = { resetNewPass = it },
-                                label = { Text("New Password") },
-                                placeholder = { Text("Enter new password (min 4 chars)") },
-                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = GreenIn) },
-                                trailingIcon = {
-                                    IconButton(onClick = { resetPassVisible = !resetPassVisible }) {
-                                        Icon(if (resetPassVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = null)
-                                    }
-                                },
-                                visualTransformation = if (resetPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
-                            )
-
-                            OutlinedTextField(
-                                value = resetConfirmPass,
-                                onValueChange = { resetConfirmPass = it },
-                                label = { Text("Confirm New Password") },
-                                placeholder = { Text("Re-enter new password") },
-                                leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null, tint = GreenIn) },
-                                visualTransformation = if (resetPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
-                            )
-
-                            if (resetNewPass.isNotBlank()) {
-                                val isStrong = resetNewPass.length >= 6
-                                Text(
-                                    text = if (isStrong) "✓ Password Strength: Strong" else "⚠ Password Strength: Weak (use at least 6 chars)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isStrong) Color(0xFF166534) else Color(0xFFD97706),
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-
-                            var isSavingResetPass by remember { mutableStateOf(false) }
-
-                            Button(
-                                onClick = {
-                                    val np = resetNewPass.trim()
-                                    val cp = resetConfirmPass.trim()
-                                    if (np.isEmpty() || cp.isEmpty()) {
-                                        Toast.makeText(context, "Please enter new password in both fields.", Toast.LENGTH_SHORT).show()
-                                    } else if (np.length < 4) {
-                                        Toast.makeText(context, "Password must be at least 4 characters long.", Toast.LENGTH_SHORT).show()
-                                    } else if (np != cp) {
-                                        Toast.makeText(context, "Passwords do not match!", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        isSavingResetPass = true
-                                        coroutineScope.launch {
-                                            val ok = viewModel.resetPasswordAndLoginCloud(forgotUserOrEmail, np)
-                                            isSavingResetPass = false
-                                            if (ok) {
-                                                authStateVersion++
-                                                Toast.makeText(context, "New password saved to Cloud! Welcome back.", Toast.LENGTH_LONG).show()
-                                                resetNewPass = ""
-                                                resetConfirmPass = ""
-                                                resetStep = 1
-                                                generatedOtp = ""
-                                                enteredOtp = ""
-                                            } else {
-                                                Toast.makeText(context, "Failed to update password. Check internet and retry.", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                },
-                                enabled = !isSavingResetPass,
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("reset_password_submit_btn"),
-                                colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                if (isSavingResetPass) {
+                                if (isDispatchingReset) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Saving to Cloud...", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text("Sending Email...", color = Color.White, fontWeight = FontWeight.Bold)
                                 } else {
-                                    Text("Save New Password & Sign In", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Send Automatic Reset Email", color = Color.White, fontWeight = FontWeight.Bold)
                                 }
+                            }
+                        } else {
+                            val isEmailSent = resetDispatchStatus == "SENT_EMAIL"
+                            val displayTarget = resetDeliveryTarget.ifBlank { forgotUserOrEmail.trim() }
+                            Surface(
+                                color = if (isEmailSent) Color(0xFFF0FDF4) else Color(0xFFFEF3C7),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                border = BorderStroke(1.dp, if (isEmailSent) Color(0xFFBBF7D0) else Color(0xFFFCD34D))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = if (isEmailSent) Icons.Default.MarkEmailRead else Icons.Default.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = if (isEmailSent) GreenIn else Color(0xFFD97706),
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            isEmailSent -> "Automatic Reset Email Sent"
+                                            resetDispatchStatus == "RATE_LIMITED" -> "Please Wait Before Retrying"
+                                            resetDispatchStatus == "EMAIL_AUTH_DISABLED" -> "Enable Email Auth in Firebase"
+                                            else -> "Automatic Email Temporarily Unavailable"
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isEmailSent) Color(0xFF166534) else Color(0xFF92400E),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        text = when {
+                                            isEmailSent -> "Google sent a secure password reset email to $displayTarget. Open the link in your inbox or spam folder to set a new password, then return here to Sign In."
+                                            resetDispatchStatus == "RATE_LIMITED" -> "Too many password reset requests were sent recently. Please wait a few minutes and check your inbox or spam folder for $displayTarget."
+                                            resetDispatchStatus == "EMAIL_AUTH_DISABLED" -> "To send automatic reset emails via Google, open Firebase Console -> Authentication -> Sign-in method and enable Email/Password."
+                                            else -> "Could not reach Google's automatic email service right now. Check your internet connection and try again, or contact Support below."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFF334155),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+
+                            if (!isEmailSent) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            val waUrl = "https://wa.me/923337998373?text=" +
+                                                SecurityHelper.urlEncode("Hello Support, please help recover access for ${forgotUserOrEmail.trim()}")
+                                            try {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)))
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, "WhatsApp not installed.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                                data = Uri.parse("mailto:rbmengal@live.com")
+                                                putExtra(Intent.EXTRA_SUBJECT, "Password Recovery - Cashbook Pro")
+                                                putExtra(Intent.EXTRA_TEXT, "Account: ${forgotUserOrEmail.trim()}")
+                                            }
+                                            try {
+                                                context.startActivity(intent)
+                                            } catch (_: Exception) {
+                                                Toast.makeText(context, "No email app found.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Email Support", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    resetStep = 1
+                                    resetDispatchStatus = ""
+                                    resetDeliveryTarget = ""
+                                    otpError = ""
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Try Another Email / Username", color = Color(0xFF64748B), style = MaterialTheme.typography.bodySmall)
                             }
                         }
 
@@ -17935,8 +18288,8 @@ fun OnboardingSetupScreen(
                         TextButton(
                             onClick = {
                                 resetStep = 1
-                                generatedOtp = ""
-                                enteredOtp = ""
+                                resetDispatchStatus = ""
+                                resetDeliveryTarget = ""
                                 otpError = ""
                                 authMode = "login"
                             },
@@ -20742,6 +21095,10 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
         // Section 5: Website, Privacy Policy & Terms
         item {
             fun openExternalUrl(url: String) {
+                if (!SecurityHelper.isSafeHttpsUrl(url)) {
+                    Toast.makeText(context, "Blocked unsafe URL.", Toast.LENGTH_SHORT).show()
+                    return
+                }
                 try {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                     context.startActivity(intent)
@@ -22932,15 +23289,29 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
     // Google Sign-In Dialog inside Profile
     if (showOAuthDialogInProfile) {
         val finalClientId = customClientIdInput.ifBlank { syncManager.getClientId() }
-        val finalRedirectUri = customRedirectUriInput.ifBlank { syncManager.getRedirectUri() }
+        val candidateRedirectUri = customRedirectUriInput.trim()
+        val finalRedirectUri = if (SecurityHelper.isSafeHttpsUrl(candidateRedirectUri)) {
+            candidateRedirectUri
+        } else {
+            syncManager.getRedirectUri()
+        }
         val authUrl = "https://accounts.google.com/o/oauth2/v2/auth?" +
-                "client_id=$finalClientId&" +
-                "redirect_uri=$finalRedirectUri&" +
+                "client_id=${SecurityHelper.urlEncode(finalClientId)}&" +
+                "redirect_uri=${SecurityHelper.urlEncode(finalRedirectUri)}&" +
                 "response_type=token&" +
-                "scope=https://www.googleapis.com/auth/drive.appdata%20email%20profile%20openid&" +
+                "scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.appdata%20email%20profile%20openid&" +
                 "prompt=select_account"
 
-        Dialog(onDismissRequest = { showOAuthDialogInProfile = false }) {
+        DisposableEffect(Unit) {
+            onDispose {
+                CookieManager.getInstance().removeAllCookies(null)
+            }
+        }
+
+        Dialog(onDismissRequest = {
+            CookieManager.getInstance().removeAllCookies(null)
+            showOAuthDialogInProfile = false
+        }) {
             Card(
                 modifier = Modifier
                     .fillMaxSize()
@@ -22956,7 +23327,10 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Sign In with Google", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        IconButton(onClick = { showOAuthDialogInProfile = false }) {
+                        IconButton(onClick = {
+                            CookieManager.getInstance().removeAllCookies(null)
+                            showOAuthDialogInProfile = false
+                        }) {
                             Icon(Icons.Default.Close, contentDescription = "Close WebView")
                         }
                     }
@@ -22966,7 +23340,17 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                             WebView(ctx).apply {
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
-                                val defaultUa = android.webkit.WebSettings.getDefaultUserAgent(ctx)
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                settings.allowFileAccessFromFileURLs = false
+                                @Suppress("DEPRECATION")
+                                settings.allowUniversalAccessFromFileURLs = false
+                                settings.setSupportMultipleWindows(false)
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                @Suppress("DEPRECATION")
+                                settings.saveFormData = false
+                                val defaultUa = WebSettings.getDefaultUserAgent(ctx)
                                 val sanitizedUa = if (defaultUa.isNullOrBlank()) {
                                     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                                 } else {
@@ -22976,32 +23360,37 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
 
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                                        return handleRedirect(url)
+                                        return handleRedirect(view, url)
                                     }
 
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
-                                        return handleRedirect(request?.url?.toString())
+                                        return handleRedirect(view, request?.url?.toString())
                                     }
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
-                                        handleRedirect(url)
+                                        if (handleRedirect(view, url)) {
+                                            view?.stopLoading()
+                                        }
                                     }
 
-                                    private fun handleRedirect(url: String?): Boolean {
-                                        val currentRedirectUri = syncManager.getRedirectUri()
-                                        if (url != null && (url.startsWith(currentRedirectUri) || url.contains("access_token="))) {
+                                    private fun handleRedirect(view: WebView?, url: String?): Boolean {
+                                        if (url.isNullOrBlank()) return true
+                                        if (SecurityHelper.isValidOAuthRedirectMatch(url, finalRedirectUri)) {
                                             val token = extractAccessToken(url)
                                             if (token != null) {
                                                 syncManager.saveAccessToken(token)
                                                 profileAuthVersion++
                                                 viewModel.triggerCloudSync()
+                                                view?.clearHistory()
+                                                view?.clearCache(true)
+                                                CookieManager.getInstance().removeAllCookies(null)
                                                 showOAuthDialogInProfile = false
                                                 Toast.makeText(context, "Google Authorization successful! Sync active.", Toast.LENGTH_LONG).show()
                                                 return true
                                             }
                                         }
-                                        return false
+                                        return !SecurityHelper.isTrustedGoogleOAuthUrl(url)
                                     }
                                 }
 
@@ -23275,10 +23664,20 @@ fun SuperAdminSecretLoginDialog(
     val userEmail = viewModel.syncManager.getEmail()
     val userName = viewModel.syncManager.getName()
 
+    var hasMasterConfigured by remember { mutableStateOf(viewModel.hasSuperAdminMasterPassword()) }
     var passwordInput by remember { mutableStateOf("") }
+    var confirmPasswordInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var adminLockoutRemaining by remember { mutableLongStateOf(viewModel.getAdminLockoutRemainingSeconds()) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(adminLockoutRemaining) {
+        if (adminLockoutRemaining > 0L) {
+            delay(1000L)
+            adminLockoutRemaining = viewModel.getAdminLockoutRemainingSeconds()
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -23299,7 +23698,6 @@ fun SuperAdminSecretLoginDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header with Master Crown Badge
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -23326,7 +23724,7 @@ fun SuperAdminSecretLoginDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Master Password Required",
+                                text = if (hasMasterConfigured) "Master Password Required" else "First-Time Setup",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = GreenIn,
                                 fontWeight = FontWeight.Bold
@@ -23338,7 +23736,6 @@ fun SuperAdminSecretLoginDialog(
                     }
                 }
 
-                // Current Session Status Indicator
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = if (isSuperAdmin) GreenIn.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
@@ -23388,7 +23785,6 @@ fun SuperAdminSecretLoginDialog(
                     }
                 }
 
-                // Password-Only Authentication Card (No hints, no user preview, no bypass)
                 Card(
                     colors = CardDefaults.cardColors(containerColor = GreenIn.copy(alpha = 0.06f)),
                     border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.25f)),
@@ -23399,23 +23795,53 @@ fun SuperAdminSecretLoginDialog(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "🔐 Master Password Verification",
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = GreenIn
-                        )
-                        Text(
-                            text = "Enter the Master Password to unlock the Super Admin Console and manage registered users.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (!hasMasterConfigured) {
+                            Text(
+                                text = "🛡️ Set Initial Master Password",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = GreenIn
+                            )
+                            Text(
+                                text = "Create your private Master Password (at least 6 characters) to protect the Super Admin Console on this device.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                text = "🔐 Master Password Verification",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = GreenIn
+                            )
+                            Text(
+                                text = "Enter your Master Password to unlock the Super Admin Console and manage registered users.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (adminLockoutRemaining > 0L) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Too many incorrect attempts. Try again in ${adminLockoutRemaining}s.",
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
 
                         OutlinedTextField(
                             value = passwordInput,
                             onValueChange = { passwordInput = it },
-                            label = { Text("Master Password") },
-                            placeholder = { Text("Enter Master Password") },
+                            label = { Text(if (hasMasterConfigured) "Master Password" else "Create Master Password (min 6 chars)") },
+                            placeholder = { Text(if (hasMasterConfigured) "Enter Master Password" else "Enter at least 6 characters") },
                             leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                             visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
@@ -23433,28 +23859,73 @@ fun SuperAdminSecretLoginDialog(
                             shape = RoundedCornerShape(12.dp)
                         )
 
+                        if (!hasMasterConfigured) {
+                            OutlinedTextField(
+                                value = confirmPasswordInput,
+                                onValueChange = { confirmPasswordInput = it },
+                                label = { Text("Confirm Master Password") },
+                                placeholder = { Text("Re-enter Master Password") },
+                                leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null) },
+                                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("secret_master_confirm_input"),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                        }
+
                         Button(
                             onClick = {
                                 val enteredPass = passwordInput.trim()
-                                if (enteredPass.isBlank()) {
-                                    Toast.makeText(context, "Please enter Master Password", Toast.LENGTH_SHORT).show()
-                                    return@Button
-                                }
-                                isLoading = true
-                                scope.launch {
-                                    val success = viewModel.loginSuperAdminWithPassword(enteredPass)
-                                    isLoading = false
-                                    if (success) {
+                                if (!hasMasterConfigured) {
+                                    if (enteredPass.length < 6) {
+                                        Toast.makeText(context, "Master Password must be at least 6 characters", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    if (enteredPass != confirmPasswordInput.trim()) {
+                                        Toast.makeText(context, "Passwords do not match", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    val (ok, msg) = viewModel.claimSuperAdminMasterPassword(enteredPass)
+                                    if (ok) {
+                                        hasMasterConfigured = true
                                         passwordInput = ""
+                                        confirmPasswordInput = ""
                                         viewModel.refreshCloudAccounts()
-                                        Toast.makeText(context, "Super Admin Authenticated!", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                         onOpenRegistry()
                                     } else {
-                                        Toast.makeText(context, "Access Denied: Incorrect Master Password", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    if (enteredPass.isBlank()) {
+                                        Toast.makeText(context, "Please enter Master Password", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    isLoading = true
+                                    scope.launch {
+                                        val success = viewModel.loginSuperAdminWithPassword(enteredPass)
+                                        isLoading = false
+                                        if (success) {
+                                            passwordInput = ""
+                                            adminLockoutRemaining = 0L
+                                            viewModel.refreshCloudAccounts()
+                                            Toast.makeText(context, "Super Admin Authenticated!", Toast.LENGTH_SHORT).show()
+                                            onOpenRegistry()
+                                        } else {
+                                            adminLockoutRemaining = viewModel.getAdminLockoutRemainingSeconds()
+                                            val errMsg = if (adminLockoutRemaining > 0L) {
+                                                "Locked out for ${adminLockoutRemaining}s due to repeated failures"
+                                            } else {
+                                                "Access Denied: Incorrect Master Password"
+                                            }
+                                            Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
                             },
-                            enabled = !isLoading,
+                            enabled = !isLoading && (!hasMasterConfigured || adminLockoutRemaining == 0L),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("secret_master_unlock_button"),
@@ -23468,13 +23939,15 @@ fun SuperAdminSecretLoginDialog(
                             } else {
                                 Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Verify & Open Super Admin", fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (hasMasterConfigured) "Verify & Open Super Admin" else "Set Password & Open Console",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
                 }
 
-                // Sign Out if currently logged in
                 if (isUserSignedIn || isSuperAdmin) {
                     TextButton(
                         onClick = {
@@ -23508,7 +23981,6 @@ fun SuperAdminConsoleScreen(
     val isRefreshing by viewModel.isRefreshingAccounts.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
-    var showPasswords by remember { mutableStateOf(false) }
 
     var showAddUserDialog by remember { mutableStateOf(false) }
     var showChangeMasterPassDialog by remember { mutableStateOf(false) }
@@ -23686,42 +24158,23 @@ fun SuperAdminConsoleScreen(
                 }
             }
 
-            // Search Bar & Options
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search name, email, username...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
-                            }
+            // Search Bar
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search name, email, username...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear")
                         }
-                    },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp)
-                )
-
-                IconButton(
-                    onClick = { showPasswords = !showPasswords },
-                    modifier = Modifier
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
-                        .size(52.dp)
-                ) {
-                    Icon(
-                        if (showPasswords) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        contentDescription = "Toggle Passwords",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp)
+            )
 
             Text(
                 "Showing ${filteredAccounts.size} of ${globalAccounts.size} cloud accounts",
@@ -23826,10 +24279,12 @@ fun SuperAdminConsoleScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         IconButton(
                                             onClick = {
-                                                val loginKey = acc.email.ifBlank { acc.username }
-                                                viewModel.loginUser(loginKey, acc.pass)
-                                                Toast.makeText(context, "Switched to account: ${acc.name.ifBlank { acc.email }}", Toast.LENGTH_SHORT).show()
-                                                onSwitchToBusinessView?.invoke()
+                                                if (viewModel.switchUserAsSuperAdmin(acc)) {
+                                                    Toast.makeText(context, "Switched to account: ${acc.name.ifBlank { acc.email }}", Toast.LENGTH_SHORT).show()
+                                                    onSwitchToBusinessView?.invoke()
+                                                } else {
+                                                    Toast.makeText(context, "Unable to switch account.", Toast.LENGTH_SHORT).show()
+                                                }
                                             },
                                             modifier = Modifier.size(36.dp)
                                         ) {
@@ -23873,7 +24328,7 @@ fun SuperAdminConsoleScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Password: ${if (showPasswords) acc.pass else "••••••••"}",
+                                            text = "Credential Status: Protected (Salted Hash)",
                                             style = MaterialTheme.typography.bodySmall,
                                             fontFamily = FontFamily.Monospace
                                         )
@@ -23933,7 +24388,8 @@ fun SuperAdminConsoleScreen(
                     OutlinedTextField(
                         value = newPass,
                         onValueChange = { newPass = it },
-                        label = { Text("Password / Security Key") },
+                        label = { Text("Password (min 6 chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
@@ -23944,6 +24400,8 @@ fun SuperAdminConsoleScreen(
                     onClick = {
                         if (newEmail.isBlank() && newUsername.isBlank()) {
                             Toast.makeText(context, "Email or Username required!", Toast.LENGTH_SHORT).show()
+                        } else if (newPass.trim().length < 6) {
+                            Toast.makeText(context, "Password must be at least 6 characters!", Toast.LENGTH_SHORT).show()
                         } else {
                             viewModel.addUserCloud(newName, newEmail, newUsername, newPass) { success ->
                                 if (success) {
@@ -23973,7 +24431,7 @@ fun SuperAdminConsoleScreen(
         var editName by remember { mutableStateOf(acc.name) }
         var editEmail by remember { mutableStateOf(acc.email) }
         var editUsername by remember { mutableStateOf(acc.username) }
-        var editPass by remember { mutableStateOf(acc.pass) }
+        var editPass by remember { mutableStateOf("") }
 
         AlertDialog(
             onDismissRequest = { accountToEdit = null },
@@ -24009,7 +24467,9 @@ fun SuperAdminConsoleScreen(
                     OutlinedTextField(
                         value = editPass,
                         onValueChange = { editPass = it },
-                        label = { Text("Password / Security Key") },
+                        label = { Text("New Password (optional, min 6 chars)") },
+                        placeholder = { Text("Leave blank to keep current password") },
+                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
@@ -24018,12 +24478,16 @@ fun SuperAdminConsoleScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.updateUserCloud(acc.email, editName, editEmail, editUsername, editPass) { success ->
-                            if (success) {
-                                Toast.makeText(context, "User updated in Cloud DB!", Toast.LENGTH_SHORT).show()
-                                accountToEdit = null
-                            } else {
-                                Toast.makeText(context, "Failed to update user in Cloud DB", Toast.LENGTH_SHORT).show()
+                        if (editPass.isNotBlank() && editPass.trim().length < 6) {
+                            Toast.makeText(context, "New password must be at least 6 characters", Toast.LENGTH_SHORT).show()
+                        } else {
+                            viewModel.updateUserCloud(acc.email, editName, editEmail, editUsername, editPass) { success ->
+                                if (success) {
+                                    Toast.makeText(context, "User updated in Cloud DB!", Toast.LENGTH_SHORT).show()
+                                    accountToEdit = null
+                                } else {
+                                    Toast.makeText(context, "Failed to update user in Cloud DB", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     }
@@ -24121,7 +24585,7 @@ fun SuperAdminConsoleScreen(
                     OutlinedTextField(
                         value = newMasterPass,
                         onValueChange = { newMasterPass = it },
-                        label = { Text("New Master Password (min 4 chars)") },
+                        label = { Text("New Master Password (min 6 chars)") },
                         visualTransformation = if (showNewPass) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             IconButton(onClick = { showNewPass = !showNewPass }) {
@@ -24155,8 +24619,8 @@ fun SuperAdminConsoleScreen(
                             currentMasterPass.isBlank() -> {
                                 Toast.makeText(context, "Enter current Master Password", Toast.LENGTH_SHORT).show()
                             }
-                            newMasterPass.trim().length < 4 -> {
-                                Toast.makeText(context, "New password must be at least 4 characters", Toast.LENGTH_SHORT).show()
+                            newMasterPass.trim().length < 6 -> {
+                                Toast.makeText(context, "New password must be at least 6 characters", Toast.LENGTH_SHORT).show()
                             }
                             newMasterPass.trim() != confirmMasterPass.trim() -> {
                                 Toast.makeText(context, "New passwords do not match", Toast.LENGTH_SHORT).show()

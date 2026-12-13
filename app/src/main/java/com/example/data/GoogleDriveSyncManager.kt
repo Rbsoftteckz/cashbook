@@ -66,7 +66,7 @@ class GoogleDriveSyncManager(private val context: Context) {
     private var detectedClientId: String = DEFAULT_CLIENT_ID
     private var detectedRedirectUri: String = "https://localhost"
     private var firebaseProjectId: String = "cashbook-8d579"
-    private var firebaseApiKey: String = "BCJ_4LbHKtiGOSxjVYH1J-jP7tibnIrTeFqrL233DknUm4lmAM95NlEpfgE13Yx5Or0ftg2TPW4woTbNe-HOrGU"
+    private var firebaseApiKey: String = "AIzaSyAWFiu5dp-5yFykugONMOmN9IgfgKq6mow"
 
     init {
         try {
@@ -92,20 +92,47 @@ class GoogleDriveSyncManager(private val context: Context) {
             detectedRedirectUri = "https://localhost"
         }
 
-        // Migration/Overriding old default project ID if present in SharedPreferences
+        // Migration/Overriding old default project ID or invalid/legacy API keys if present in SharedPreferences
         val savedProjId = prefs.getString("custom_firebase_project_id", "")
         if (savedProjId == "gen-lang-client-0052637237" || savedProjId.isNullOrBlank()) {
             saveFirebaseProjectId("cashbook-8d579")
         }
-        val savedApiKey = prefs.getString("custom_firebase_api_key", "")
-        if (savedApiKey == "AIzaSyDDLCoD8_9lyN1wJVR5sOTNHbKgCdLqZDs" || savedApiKey.isNullOrBlank()) {
-            saveFirebaseApiKey("BCJ_4LbHKtiGOSxjVYH1J-jP7tibnIrTeFqrL233DknUm4lmAM95NlEpfgE13Yx5Or0ftg2TPW4woTbNe-HOrGU")
+        val savedApiKey = getSecretPref("custom_firebase_api_key")
+        if (savedApiKey == "AIzaSyDDLCoD8_9lyN1wJVR5sOTNHbKgCdLqZDs" ||
+            savedApiKey.startsWith("BCJ_") ||
+            savedApiKey.isBlank()
+        ) {
+            saveFirebaseApiKey("AIzaSyAWFiu5dp-5yFykugONMOmN9IgfgKq6mow")
         }
 
         val savedUri = prefs.getString("custom_redirect_uri", "")
         if (savedUri == "https://localhost/oauth2redirect" || savedUri == "https://localhost" || savedUri?.contains("asia-east1.run.app") == true) {
             prefs.edit().remove("custom_redirect_uri").apply()
         }
+    }
+
+    private fun putSecretPref(key: String, value: String, commit: Boolean = false) {
+        val cleaned = value.trim()
+        val editor = prefs.edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, SecurityHelper.encryptString(cleaned))
+        }
+        if (commit) editor.commit() else editor.apply()
+    }
+
+    private fun getSecretPref(key: String): String {
+        val raw = prefs.getString(key, null) ?: return ""
+        if (raw.isBlank()) return ""
+        val decrypted = SecurityHelper.decryptString(raw)
+        if (decrypted.isNotBlank() && !SecurityHelper.isEncrypted(raw)) {
+            val encrypted = SecurityHelper.encryptString(decrypted)
+            if (SecurityHelper.isEncrypted(encrypted)) {
+                prefs.edit().putString(key, encrypted).apply()
+            }
+        }
+        return decrypted
     }
 
     companion object {
@@ -129,24 +156,39 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     fun saveClientId(clientId: String) {
-        prefs.edit().putString("custom_client_id", clientId).apply()
+        prefs.edit().putString("custom_client_id", clientId.trim()).apply()
     }
 
     fun getRedirectUri(): String {
         val saved = prefs.getString("custom_redirect_uri", "")
-        return if (!saved.isNullOrBlank() && saved != "https://localhost/oauth2redirect" && saved != "https://localhost") saved else detectedRedirectUri
+        return if (!saved.isNullOrBlank() && saved != "https://localhost/oauth2redirect" && saved != "https://localhost" && SecurityHelper.isSafeHttpsUrl(saved)) {
+            saved
+        } else {
+            detectedRedirectUri
+        }
     }
 
     fun saveRedirectUri(uri: String) {
-        prefs.edit().putString("custom_redirect_uri", uri).apply()
+        val trimmed = uri.trim()
+        if (trimmed.isEmpty()) {
+            prefs.edit().remove("custom_redirect_uri").apply()
+        } else if (SecurityHelper.isSafeHttpsUrl(trimmed)) {
+            prefs.edit().putString("custom_redirect_uri", trimmed).apply()
+        }
     }
 
     fun getApkDownloadUrl(): String {
-        return prefs.getString("custom_apk_download_url", "") ?: ""
+        val saved = prefs.getString("custom_apk_download_url", "")?.trim() ?: ""
+        return if (SecurityHelper.isSafeHttpsUrl(saved)) saved else ""
     }
 
     fun saveApkDownloadUrl(url: String) {
-        prefs.edit().putString("custom_apk_download_url", url).apply()
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) {
+            prefs.edit().remove("custom_apk_download_url").apply()
+        } else if (SecurityHelper.isSafeHttpsUrl(trimmed)) {
+            prefs.edit().putString("custom_apk_download_url", trimmed).apply()
+        }
     }
 
     fun getFirebaseProjectId(): String {
@@ -155,27 +197,36 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     fun saveFirebaseProjectId(projectId: String) {
-        prefs.edit().putString("custom_firebase_project_id", projectId).apply()
+        prefs.edit().putString("custom_firebase_project_id", projectId.trim()).apply()
     }
 
     fun getFirebaseApiKey(): String {
-        val custom = prefs.getString("custom_firebase_api_key", "")
-        return if (!custom.isNullOrBlank()) custom else firebaseApiKey
+        val custom = getSecretPref("custom_firebase_api_key")
+        return if (custom.isNotBlank()) custom else firebaseApiKey
+    }
+
+    fun getIdentityToolkitApiKey(): String {
+        val activeKey = getFirebaseApiKey().trim()
+        if (activeKey.startsWith("AIza")) {
+            return activeKey
+        }
+        return "AIzaSyAWFiu5dp-5yFykugONMOmN9IgfgKq6mow"
     }
 
     fun saveFirebaseApiKey(apiKey: String) {
-        prefs.edit().putString("custom_firebase_api_key", apiKey).apply()
+        putSecretPref("custom_firebase_api_key", apiKey)
     }
 
     // --- SharedPreferences Auth Storage ---
 
     fun saveAccessToken(token: String, email: String = "", name: String = "", avatarUrl: String = "") {
+        val encToken = SecurityHelper.encryptString(token)
         val editor = prefs.edit()
-            .putString("drive_access_token", token)
+            .putString("drive_access_token", encToken)
             .putLong("drive_token_saved_time", System.currentTimeMillis())
             .putBoolean("drive_linked", true)
             .putBoolean("drive_needs_reauth", false)
-            .putString("access_token", token)
+            .putString("access_token", encToken)
             .putLong("token_saved_time", System.currentTimeMillis())
         if (!prefs.contains("drive_auto_backup_enabled")) {
             editor.putBoolean("drive_auto_backup_enabled", true)
@@ -196,9 +247,8 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     fun getAccessToken(): String? {
-        val token = prefs.getString("drive_access_token", null)
-            ?: prefs.getString("access_token", null)
-            ?: return null
+        val token = getSecretPref("drive_access_token").ifBlank { getSecretPref("access_token") }
+        if (token.isBlank()) return null
         val savedTime = prefs.getLong("drive_token_saved_time", prefs.getLong("token_saved_time", 0L))
         // Google OAuth access tokens expire after ~1 hour; refresh proactively at 55 minutes without wiping account metadata
         if (System.currentTimeMillis() - savedTime > 3300000L) {
@@ -374,11 +424,12 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             val targetKey = cleanEmail.ifBlank { cleanUser }
             val docId = "user_" + targetKey.replace(Regex("[^a-zA-Z0-9_]"), "_")
+            val hashedPass = if (acc.pass.isBlank()) "" else SecurityHelper.hashSecret(acc.pass)
             val payload = buildFirestoreFields(
                 "name" to acc.name.trim(),
                 "email" to cleanEmail,
                 "username" to cleanUser,
-                "pass" to acc.pass.trim(),
+                "pass" to hashedPass,
                 "updatedAt" to System.currentTimeMillis()
             )
             val idToken = getFirebaseAuthToken()
@@ -493,13 +544,20 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     suspend fun updateUserCloud(oldEmail: String, newName: String, newEmail: String, newUsername: String, newPass: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isSuperAdminLoggedIn()) return@withContext false
         try {
             val cleanOld = oldEmail.trim().lowercase()
-            val newAcc = RegisteredAccount(newName.trim(), newEmail.trim(), newUsername.trim(), newPass.trim())
-
-            // 1. Update local global accounts
             val globalAccs = getGlobalAccounts().toMutableList()
             val idx = globalAccs.indexOfFirst { it.email.trim().lowercase() == cleanOld || it.username.trim().lowercase() == cleanOld }
+            val trimmedPass = newPass.trim()
+            val resolvedPass = when {
+                trimmedPass.isNotBlank() -> SecurityHelper.hashSecret(trimmedPass)
+                idx >= 0 -> globalAccs[idx].pass
+                else -> ""
+            }
+            val newAcc = RegisteredAccount(newName.trim(), newEmail.trim(), newUsername.trim(), resolvedPass)
+
+            // 1. Update local global accounts
             if (idx >= 0) {
                 globalAccs[idx] = newAcc
             } else {
@@ -517,6 +575,7 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     suspend fun deleteUserCloud(emailToDelete: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isSuperAdminLoggedIn()) return@withContext false
         try {
             val cleanTarget = emailToDelete.trim().lowercase()
 
@@ -527,11 +586,12 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             // 2. Delete document from Firestore
             val docId = "user_" + cleanTarget.replace(Regex("[^a-zA-Z0-9_]"), "_")
-            val projId = getFirebaseProjectId()
-            val apiKey = getFirebaseApiKey()
-            val url = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/users/$docId?key=$apiKey"
-            val req = Request.Builder().url(url).delete().build()
-            client.newCall(req).execute().close()
+            val projId = SecurityHelper.urlEncode(getFirebaseProjectId())
+            val apiKey = SecurityHelper.urlEncode(getFirebaseApiKey())
+            val url = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/users/${SecurityHelper.urlEncode(docId)}?key=$apiKey"
+            val reqBuilder = Request.Builder().url(url).delete()
+            getFirebaseAuthToken()?.let { token -> reqBuilder.addHeader("Authorization", "Bearer $token") }
+            client.newCall(reqBuilder.build()).execute().close()
             true
         } catch (e: Exception) {
             Log.e("GoogleDriveSyncManager", "Error deleting user from Firestore", e)
@@ -544,14 +604,16 @@ class GoogleDriveSyncManager(private val context: Context) {
 
         // 1. Fetch from Firestore users collection with pagination so >20 accounts are never truncated
         try {
-            val projId = getFirebaseProjectId()
-            val apiKey = getFirebaseApiKey()
+            val projId = SecurityHelper.urlEncode(getFirebaseProjectId())
+            val apiKey = SecurityHelper.urlEncode(getFirebaseApiKey())
             var nextPageToken: String? = null
             var pagesFetched = 0
             do {
-                val tokenParam = if (!nextPageToken.isNullOrBlank()) "&pageToken=${java.net.URLEncoder.encode(nextPageToken, "UTF-8")}" else ""
+                val tokenParam = if (!nextPageToken.isNullOrBlank()) "&pageToken=${SecurityHelper.urlEncode(nextPageToken!!)}" else ""
                 val firestoreUsersUrl = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/users?pageSize=300$tokenParam&key=$apiKey"
-                val req = Request.Builder().url(firestoreUsersUrl).get().build()
+                val reqBuilder = Request.Builder().url(firestoreUsersUrl).get()
+                getFirebaseAuthToken()?.let { token -> reqBuilder.addHeader("Authorization", "Bearer $token") }
+                val req = reqBuilder.build()
                 var newPageToken: String? = null
                 client.newCall(req).execute().use { response ->
                     if (response.isSuccessful) {
@@ -626,12 +688,12 @@ class GoogleDriveSyncManager(private val context: Context) {
             return@withContext true
         }
 
-        // 3. Query Firebase Auth API via createAuthUri (only when a valid AIza Web API key is configured)
-        val activeApiKey = getFirebaseApiKey()
+        // 3. Query Firebase Auth API via createAuthUri using Identity Toolkit Web API key
+        val activeApiKey = getIdentityToolkitApiKey()
         val targetEmail = if (cleanInput.contains("@")) cleanInput else "$cleanInput@cashbook.com"
         if (activeApiKey.startsWith("AIza")) {
             try {
-                val url = "https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=$activeApiKey"
+                val url = "https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${SecurityHelper.urlEncode(activeApiKey)}"
                 val payload = JSONObject().apply {
                     put("identifier", targetEmail)
                     put("continueUri", "https://localhost")
@@ -664,45 +726,143 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
     }
 
-    suspend fun sendFirebasePasswordResetEmail(email: String): String = withContext(Dispatchers.IO) {
-        val cleanEmail = email.trim().lowercase()
-        if (cleanEmail.isBlank()) {
-            return@withContext "INVALID_EMAIL"
+    private suspend fun resolveEmailForAccountInput(input: String): String = withContext(Dispatchers.IO) {
+        val cleanInput = input.trim().lowercase()
+        if (cleanInput.isBlank()) return@withContext ""
+        if (cleanInput.contains("@") && android.util.Patterns.EMAIL_ADDRESS.matcher(cleanInput).matches()) {
+            return@withContext cleanInput
+        }
+        val localMatch = getGlobalAccounts().firstOrNull { acc ->
+            val accEmail = acc.email.trim().lowercase()
+            val accUser = acc.username.trim().lowercase()
+            val accName = acc.name.trim().lowercase()
+            accEmail.contains("@") && (cleanInput == accUser || cleanInput == accName || cleanInput == accEmail.substringBefore("@"))
+        }
+        if (localMatch != null && android.util.Patterns.EMAIL_ADDRESS.matcher(localMatch.email.trim()).matches()) {
+            return@withContext localMatch.email.trim().lowercase()
+        }
+        val directMatch = findUserAccountDirectlyCloud(cleanInput)
+        if (directMatch != null && android.util.Patterns.EMAIL_ADDRESS.matcher(directMatch.email.trim()).matches()) {
+            return@withContext directMatch.email.trim().lowercase()
+        }
+        val cloudMatch = fetchFirebaseAccountsCloud().firstOrNull { acc ->
+            val accEmail = acc.email.trim().lowercase()
+            val accUser = acc.username.trim().lowercase()
+            val accName = acc.name.trim().lowercase()
+            accEmail.contains("@") && (cleanInput == accUser || cleanInput == accName || cleanInput == accEmail.substringBefore("@"))
+        }
+        return@withContext cloudMatch?.email?.trim()?.lowercase()?.takeIf {
+            android.util.Patterns.EMAIL_ADDRESS.matcher(it).matches()
+        } ?: ""
+    }
+
+    private fun provisionFirebaseAuthForEmail(email: String, password: String, apiKey: String): String {
+        if (!apiKey.startsWith("AIza") || email.isBlank() || password.length < 6) return "ERROR:INVALID_ARGS"
+        return try {
+            val signUpUrl = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${SecurityHelper.urlEncode(apiKey)}"
+            val payload = JSONObject().apply {
+                put("email", email)
+                put("password", password)
+                put("returnSecureToken", true)
+            }.toString().toRequestBody("application/json".toMediaType())
+            val req = Request.Builder().url(signUpUrl).post(payload).build()
+            client.newCall(req).execute().use { response ->
+                val bodyStr = response.body?.string() ?: ""
+                when {
+                    response.isSuccessful -> "CREATED"
+                    bodyStr.contains("EMAIL_EXISTS") -> "EMAIL_EXISTS"
+                    bodyStr.contains("OPERATION_NOT_ALLOWED") -> "OPERATION_NOT_ALLOWED"
+                    bodyStr.contains("TOO_MANY_ATTEMPTS") -> "RATE_LIMITED"
+                    else -> {
+                        val errMsg = try {
+                            JSONObject(bodyStr).optJSONObject("error")?.optString("message", "") ?: ""
+                        } catch (_: Exception) { "" }
+                        Log.w("GoogleDriveSyncManager", "Firebase signUp status HTTP ${response.code} ($errMsg)")
+                        "ERROR:$errMsg"
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("GoogleDriveSyncManager", "Firebase signUp exception", e)
+            "ERROR:NETWORK"
+        }
+    }
+
+    suspend fun sendAutomaticPasswordResetEmail(emailOrUsername: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        val rawInput = emailOrUsername.trim().lowercase()
+        if (rawInput.isBlank()) {
+            return@withContext Pair("INVALID_EMAIL", "")
         }
 
-        val exists = checkEmailExistsCloud(cleanEmail)
+        val resolvedEmail = resolveEmailForAccountInput(rawInput)
+        val lookupTarget = resolvedEmail.ifBlank { rawInput }
+        val exists = checkEmailExistsCloud(lookupTarget)
         if (!exists) {
-            return@withContext "EMAIL_NOT_FOUND"
+            return@withContext Pair("EMAIL_NOT_FOUND", "")
         }
 
-        val activeApiKey = getFirebaseApiKey()
+        if (resolvedEmail.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(resolvedEmail).matches()) {
+            return@withContext Pair("NO_VALID_EMAIL", "")
+        }
+
+        val activeApiKey = getIdentityToolkitApiKey()
         if (!activeApiKey.startsWith("AIza")) {
-            return@withContext "SUCCESS"
+            return@withContext Pair("EMAIL_SERVICE_ERROR", resolvedEmail)
         }
 
-        try {
-            val url = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=$activeApiKey"
+        // Ensure the user exists in Firebase Authentication BEFORE calling sendOobCode.
+        // With Firebase Email Enumeration Protection enabled by default, sendOobCode returns HTTP 200
+        // without sending any email if the user only existed in Firestore and wasn't created in Auth yet.
+        val provisionStatus = provisionFirebaseAuthForEmail(
+            email = resolvedEmail,
+            password = SecurityHelper.generateEphemeralPassword(),
+            apiKey = activeApiKey
+        )
+        if (provisionStatus == "OPERATION_NOT_ALLOWED") {
+            return@withContext Pair("EMAIL_AUTH_DISABLED", resolvedEmail)
+        }
+        if (provisionStatus == "RATE_LIMITED") {
+            return@withContext Pair("RATE_LIMITED", resolvedEmail)
+        }
+        if (provisionStatus != "CREATED" && provisionStatus != "EMAIL_EXISTS") {
+            return@withContext Pair("EMAIL_SERVICE_ERROR", resolvedEmail)
+        }
+
+        fun dispatchSendOob(): Pair<Boolean, String> {
+            val url = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${SecurityHelper.urlEncode(activeApiKey)}"
             val payload = JSONObject().apply {
                 put("requestType", "PASSWORD_RESET")
-                put("email", if (cleanEmail.contains("@")) cleanEmail else "$cleanEmail@cashbook.com")
+                put("email", resolvedEmail)
             }.toString().toRequestBody("application/json".toMediaType())
             val request = Request.Builder().url(url).post(payload).build()
             client.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string() ?: ""
-                if (response.isSuccessful) {
-                    return@withContext "SUCCESS"
-                } else {
-                    Log.w("GoogleDriveSyncManager", "sendOobCode response ${response.code}: $bodyStr")
-                    if (bodyStr.contains("EMAIL_NOT_FOUND")) {
-                        return@withContext "EMAIL_NOT_FOUND"
-                    }
-                    return@withContext "SUCCESS"
-                }
+                return Pair(response.isSuccessful, bodyStr)
             }
+        }
+
+        try {
+            val (ok, bodyStr) = dispatchSendOob()
+            if (ok) {
+                return@withContext Pair("SENT_EMAIL", resolvedEmail)
+            }
+
+            Log.w("GoogleDriveSyncManager", "sendOobCode did not succeed")
+            val code = when {
+                bodyStr.contains("OPERATION_NOT_ALLOWED") -> "EMAIL_AUTH_DISABLED"
+                bodyStr.contains("TOO_MANY_ATTEMPTS") || bodyStr.contains("RESET_PASSWORD_EXCEED_LIMIT") -> "RATE_LIMITED"
+                bodyStr.contains("EMAIL_NOT_FOUND") -> "EMAIL_NOT_FOUND"
+                else -> "EMAIL_SERVICE_ERROR"
+            }
+            return@withContext Pair(code, resolvedEmail)
         } catch (e: Exception) {
             Log.e("GoogleDriveSyncManager", "Error sending password reset email", e)
-            return@withContext "ERROR"
+            return@withContext Pair("ERROR", resolvedEmail)
         }
+    }
+
+    suspend fun sendFirebasePasswordResetEmail(email: String): String {
+        return sendAutomaticPasswordResetEmail(email).first
     }
 
     suspend fun registerUserCloud(name: String, email: String, username: String, pass: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
@@ -730,22 +890,24 @@ class GoogleDriveSyncManager(private val context: Context) {
 
         if (existingAcc != null) {
             val storedPass = existingAcc.pass.trim()
-            if (storedPass.isNotBlank() && storedPass != cleanPass) {
+            if (storedPass.isNotBlank() && !SecurityHelper.verifySecret(cleanPass, storedPass)) {
                 return@withContext Pair(false, "An account with email '$cleanEmail' already exists. Please switch to Sign In with your password (or use Forgot Password).")
             }
             Log.i("GoogleDriveSyncManager", "Existing account verified for $cleanEmail. Restoring account session.")
-            registerUser(existingAcc.name.ifBlank { name.trim() }, existingAcc.email, existingAcc.username, cleanPass.ifBlank { storedPass })
-            syncUserToMasterCloud(existingAcc.copy(pass = cleanPass.ifBlank { storedPass }))
+            val hashedPass = SecurityHelper.hashSecret(cleanPass)
+            registerUser(existingAcc.name.ifBlank { name.trim() }, existingAcc.email, existingAcc.username, hashedPass)
+            syncUserToMasterCloud(existingAcc.copy(pass = hashedPass))
             return@withContext Pair(true, "EXISTING_ACCOUNT_RESTORED")
         }
 
-        val acc = RegisteredAccount(name.trim(), cleanEmail, cleanUser, cleanPass)
-        val activeApiKey = getFirebaseApiKey()
+        val hashedPass = SecurityHelper.hashSecret(cleanPass)
+        val acc = RegisteredAccount(name.trim(), cleanEmail, cleanUser, hashedPass)
+        val activeApiKey = getIdentityToolkitApiKey()
 
-        // 4. Try Firebase Auth API when AIza Web API key is active so existing Auth emails cannot be overwritten silently
+        // 4. Register in Firebase Auth so automatic password reset emails work for every user
         if (activeApiKey.startsWith("AIza")) {
             try {
-                val url = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$activeApiKey"
+                val url = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${SecurityHelper.urlEncode(activeApiKey)}"
                 val payload = JSONObject().apply {
                     put("email", cleanEmail)
                     put("password", cleanPass)
@@ -759,14 +921,14 @@ class GoogleDriveSyncManager(private val context: Context) {
                         val json = JSONObject(bodyStr)
                         val idToken = json.optString("idToken", "")
                         if (idToken.isNotBlank()) {
-                            prefs.edit().putString("firebase_auth_token", idToken).apply()
+                            putSecretPref("firebase_auth_token", idToken)
                         }
                     } else if (bodyStr.contains("EMAIL_EXISTS")) {
                         authEmailAlreadyExists = true
                     }
                 }
                 if (authEmailAlreadyExists) {
-                    val signInUrl = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$activeApiKey"
+                    val signInUrl = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${SecurityHelper.urlEncode(activeApiKey)}"
                     val signInPayload = JSONObject().apply {
                         put("email", cleanEmail)
                         put("password", cleanPass)
@@ -779,7 +941,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                             val json = JSONObject(b)
                             val idToken = json.optString("idToken", "")
                             if (idToken.isNotBlank()) {
-                                prefs.edit().putString("firebase_auth_token", idToken).apply()
+                                putSecretPref("firebase_auth_token", idToken)
                             }
                             verifiedExisting = true
                         }
@@ -787,7 +949,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                     if (!verifiedExisting) {
                         return@withContext Pair(false, "An account with email '$cleanEmail' already exists. Please switch to Sign In with your password (or use Forgot Password).")
                     }
-                    registerUser(name.trim(), cleanEmail, cleanUser, cleanPass)
+                    registerUser(name.trim(), cleanEmail, cleanUser, hashedPass)
                     syncUserToMasterCloud(acc)
                     return@withContext Pair(true, "EXISTING_ACCOUNT_RESTORED")
                 }
@@ -797,7 +959,7 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
 
         // 5. Register locally & push to Online Cloud Master Directory + cashbooks mirror
-        registerUser(name.trim(), cleanEmail, cleanUser, cleanPass)
+        registerUser(name.trim(), cleanEmail, cleanUser, hashedPass)
         syncUserToMasterCloud(acc)
 
         Pair(true, "Account registered & synced to Cloud Database! You can Sign In from any device.")
@@ -810,7 +972,6 @@ class GoogleDriveSyncManager(private val context: Context) {
         if (cleanInput.isBlank()) return@withContext false
 
         // 1. Direct Firestore lookup (/users/user_<email> + /cashbooks/useraccount_ + /cashbooks/cashbook_<email>)
-        // Check Firestore first because in-app Forgot Password resets update Firestore docs with the newest timestamp.
         val directMatched = findUserAccountDirectlyCloud(cleanInput)
         val matched = directMatched ?: run {
             val cloudAccounts = fetchFirebaseAccountsCloud()
@@ -823,33 +984,23 @@ class GoogleDriveSyncManager(private val context: Context) {
             }
         }
 
-        if (matched != null) {
-            val isAdminAccount = matched.email.equals("admin@cashbook.com", ignoreCase = true) ||
+        val isAdminMatch = matched != null && (
+            matched.email.equals("admin@cashbook.com", ignoreCase = true) ||
                 matched.username.equals("admin", ignoreCase = true) ||
                 matched.username.equals("superadmin", ignoreCase = true)
-            val passMatches = if (isAdminAccount) {
-                cleanPass == getSuperAdminMasterPassword() ||
-                    (matched.pass.isNotBlank() && cleanPass == matched.pass.trim())
-            } else {
-                matched.pass.trim() == cleanPass ||
-                    (matched.pass.isBlank() && cleanPass.isBlank())
-            }
-            if (passMatches) {
-                val passToUse = if (cleanPass.isNotBlank()) cleanPass else matched.pass
-                registerUser(matched.name, matched.email, matched.username, passToUse)
-                syncUserToMasterCloud(matched.copy(pass = passToUse))
-                return@withContext true
-            }
-        }
+            )
 
-        // 2. Try Firebase Auth signInWithPassword API (handles accounts registered or reset via Firebase Auth email link)
-        val activeApiKey = getFirebaseApiKey()
-        val targetEmail = if (cleanInput.contains("@")) cleanInput else "$cleanInput@cashbook.com"
-        if (cleanPass.isNotBlank() && activeApiKey.startsWith("AIza")) {
+        // 2. Check Firebase Auth signInWithPassword FIRST for non-admin accounts so email-link resets take effect immediately
+        val activeApiKey = getIdentityToolkitApiKey()
+        val resolvedEmailForAuth = matched?.email?.trim()?.lowercase()?.takeIf { it.contains("@") }
+            ?: if (cleanInput.contains("@")) cleanInput else "$cleanInput@cashbook.com"
+        var firebaseAuthRejectedPassword = false
+
+        if (!isAdminMatch && cleanPass.isNotBlank() && activeApiKey.startsWith("AIza") && resolvedEmailForAuth.contains("@")) {
             try {
-                val url = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=$activeApiKey"
+                val url = "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${SecurityHelper.urlEncode(activeApiKey)}"
                 val payload = JSONObject().apply {
-                    put("email", targetEmail)
+                    put("email", resolvedEmailForAuth)
                     put("password", cleanPass)
                     put("returnSecureToken", true)
                 }.toString().toRequestBody("application/json".toMediaType())
@@ -859,19 +1010,21 @@ class GoogleDriveSyncManager(private val context: Context) {
                     if (response.isSuccessful && bodyStr.isNotBlank()) {
                         val json = JSONObject(bodyStr)
                         val idToken = json.optString("idToken", "")
-                        val resEmail = json.optString("email", targetEmail)
+                        val resEmail = json.optString("email", resolvedEmailForAuth)
                         if (idToken.isNotBlank()) {
-                            prefs.edit().putString("firebase_auth_token", idToken).commit()
+                            putSecretPref("firebase_auth_token", idToken, commit = true)
                             val username = matched?.username?.ifBlank { null }
                                 ?: if (resEmail.contains("@")) resEmail.substringBefore("@") else resEmail
                             val name = matched?.name?.ifBlank { null }
                                 ?: username.replaceFirstChar { it.uppercase() }
-                            registerUser(name, resEmail, username, cleanPass)
-                            syncUserToMasterCloud(RegisteredAccount(name, resEmail, username, cleanPass))
+                            val hashedPass = SecurityHelper.hashSecret(cleanPass)
+                            registerUser(name, resEmail, username, hashedPass)
+                            syncUserToMasterCloud(RegisteredAccount(name, resEmail, username, hashedPass))
                             return@withContext true
                         }
                     } else if (bodyStr.contains("INVALID_PASSWORD") || bodyStr.contains("INVALID_LOGIN_CREDENTIALS")) {
-                        Log.w("GoogleDriveSyncManager", "Firebase Auth rejected password for $targetEmail")
+                        firebaseAuthRejectedPassword = true
+                        Log.w("GoogleDriveSyncManager", "Firebase Auth rejected credentials")
                     }
                 }
             } catch (e: Exception) {
@@ -880,7 +1033,39 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
 
         if (matched != null) {
+            val passMatches = if (isAdminMatch) {
+                verifySuperAdminMasterPassword(cleanPass) ||
+                    (matched.pass.isNotBlank() && SecurityHelper.verifySecret(cleanPass, matched.pass))
+            } else {
+                matched.pass.isNotBlank() && SecurityHelper.verifySecret(cleanPass, matched.pass)
+            }
+            if (passMatches) {
+                if (firebaseAuthRejectedPassword && !isAdminMatch && cleanPass.length >= 6 && matched.email.contains("@")) {
+                    // With Email Enumeration Protection, signInWithPassword returns INVALID_LOGIN_CREDENTIALS both
+                    // when the user isn't in Firebase Auth yet AND when they reset their password via email link.
+                    // Trying signUp distinguishes the two: CREATED = legacy Firestore user migrated; EMAIL_EXISTS = stale password rejected.
+                    val migrateStatus = provisionFirebaseAuthForEmail(matched.email.trim().lowercase(), cleanPass, activeApiKey)
+                    if (migrateStatus == "EMAIL_EXISTS") {
+                        return@withContext false
+                    }
+                } else if (firebaseAuthRejectedPassword) {
+                    return@withContext false
+                }
+                val upgradedPass = if (cleanPass.isNotBlank()) SecurityHelper.hashSecret(cleanPass) else matched.pass
+                registerUser(matched.name, matched.email, matched.username, upgradedPass)
+                if (!SecurityHelper.isHashedSecret(matched.pass) && upgradedPass.isNotBlank()) {
+                    syncUserToMasterCloud(matched.copy(pass = upgradedPass))
+                }
+                if (!firebaseAuthRejectedPassword && !isAdminMatch && cleanPass.length >= 6 && matched.email.contains("@")) {
+                    provisionFirebaseAuthForEmail(matched.email.trim().lowercase(), cleanPass, activeApiKey)
+                }
+                return@withContext true
+            }
             return@withContext false // Cloud account found, password did not match Firestore or Firebase Auth
+        }
+
+        if (firebaseAuthRejectedPassword) {
+            return@withContext false
         }
 
         // 3. Fallback to local accounts (offline / local-only)
@@ -890,8 +1075,16 @@ class GoogleDriveSyncManager(private val context: Context) {
     suspend fun resetPasswordCloud(userOrEmail: String, newPass: String): Boolean = withContext(Dispatchers.IO) {
         val cleanInput = userOrEmail.trim().lowercase()
         val trimmedNewPass = newPass.trim()
-        if (cleanInput.isBlank() || trimmedNewPass.length < 4) return@withContext false
+        if (cleanInput.isBlank() || trimmedNewPass.length < 6) return@withContext false
         if (cleanInput == "admin" || cleanInput == "superadmin" || cleanInput == "admin@cashbook.com") {
+            return@withContext false
+        }
+
+        // Security guard: Only the signed-in account owner or an authenticated Super Admin can overwrite cloud password hashes.
+        val activeEmail = getEmail().trim().lowercase()
+        val isAuthorizedCaller = isSuperAdminLoggedIn() ||
+            (isUserLoggedIn() && (activeEmail == cleanInput || (activeEmail.contains("@") && activeEmail.substringBefore("@") == cleanInput)))
+        if (!isAuthorizedCaller) {
             return@withContext false
         }
 
@@ -908,73 +1101,19 @@ class GoogleDriveSyncManager(private val context: Context) {
                     it.username.lowercase() == cleanInput ||
                     (it.email.contains("@") && it.email.substringBefore("@").lowercase() == cleanInput)
             }
+            ?: return@withContext false
 
-        val resolvedAcc = if (existingAcc != null) {
-            existingAcc.copy(pass = trimmedNewPass)
-        } else {
-            val autoEmail = if (cleanInput.contains("@")) cleanInput else "$cleanInput@cashbook.local"
-            val autoUser = if (cleanInput.contains("@")) cleanInput.substringBefore("@") else cleanInput
-            val autoName = autoUser.replaceFirstChar { it.uppercase() }
-            RegisteredAccount(autoName, autoEmail, autoUser, trimmedNewPass)
-        }
-
+        val hashedPass = SecurityHelper.hashSecret(trimmedNewPass)
+        val resolvedAcc = existingAcc.copy(pass = hashedPass)
         val targetEmail = resolvedAcc.email.trim().lowercase()
         val resetKey = "pw_reset_ts_" + (targetEmail.ifBlank { cleanInput }).replace(Regex("[^a-zA-Z0-9_]"), "_")
         prefs.edit().putLong(resetKey, System.currentTimeMillis()).commit()
 
-        // 1. Save locally in active prefs & registered_accounts_json
-        registerUser(resolvedAcc.name, resolvedAcc.email, resolvedAcc.username, trimmedNewPass)
+        // 1. Save locally in active encrypted registry
+        registerUser(resolvedAcc.name, resolvedAcc.email, resolvedAcc.username, hashedPass)
 
-        // 2. Push to /users/user_<key> AND /cashbooks/useraccount_<key>
+        // 2. Push hashed password to /users/user_<key> AND /cashbooks/useraccount_<key>
         syncUserToMasterCloud(resolvedAcc)
-
-        // 3. Also update password inside /cashbooks/cashbook_<key> backup JSON so old snapshots never restore old password
-        try {
-            val sanitizedTarget = (targetEmail.ifBlank { cleanInput }).replace(Regex("[^a-zA-Z0-9_]"), "_")
-            val cashbookDocId = "cashbook_$sanitizedTarget"
-            val idToken = getFirebaseAuthToken()
-            val fields = fetchFirestoreFields("cashbooks", cashbookDocId, idToken)
-            val dataJsonStr = fields?.optJSONObject("dataJson")?.optString("stringValue", "") ?: ""
-            if (dataJsonStr.isNotBlank()) {
-                val root = JSONObject(dataJsonStr)
-                val info = root.optJSONObject("account_info")
-                if (info != null) {
-                    info.put("user_password", trimmedNewPass)
-                    root.put("account_info", info)
-                }
-                val globalArr = root.optJSONArray("global_accounts")
-                if (globalArr != null) {
-                    var updatedEntry = false
-                    for (i in 0 until globalArr.length()) {
-                        val obj = globalArr.getJSONObject(i)
-                        val e = obj.optString("email", "").trim().lowercase()
-                        val u = obj.optString("username", "").trim().lowercase()
-                        if (e == targetEmail || u == resolvedAcc.username.trim().lowercase()) {
-                            obj.put("pass", trimmedNewPass)
-                            updatedEntry = true
-                        }
-                    }
-                    if (!updatedEntry) {
-                        globalArr.put(JSONObject().apply {
-                            put("name", resolvedAcc.name)
-                            put("email", resolvedAcc.email)
-                            put("username", resolvedAcc.username)
-                            put("pass", trimmedNewPass)
-                        })
-                    }
-                    root.put("global_accounts", globalArr)
-                }
-                val payload = buildFirestoreFields(
-                    "userEmail" to targetEmail,
-                    "dataJson" to root.toString(2),
-                    "updatedAt" to System.currentTimeMillis()
-                )
-                patchOrPostFirestoreDoc("cashbooks", cashbookDocId, payload, idToken)
-                prefs.edit().putString("cloud_vault_$cashbookDocId", root.toString(2)).apply()
-            }
-        } catch (e: Exception) {
-            Log.e("GoogleDriveSyncManager", "Error updating cashbook backup password", e)
-        }
 
         true
     }
@@ -983,7 +1122,7 @@ class GoogleDriveSyncManager(private val context: Context) {
 
     fun getGlobalAccounts(): List<RegisteredAccount> {
         val list = mutableListOf<RegisteredAccount>()
-        val jsonStr = prefs.getString("registered_accounts_json", "[]") ?: "[]"
+        val jsonStr = getSecretPref("registered_accounts_json").ifBlank { "[]" }
         try {
             val arr = JSONArray(jsonStr)
             for (i in 0 until arr.length()) {
@@ -1009,25 +1148,30 @@ class GoogleDriveSyncManager(private val context: Context) {
         val savedUser = (prefs.getString("username", "") ?: "").trim()
         val savedEmail = (prefs.getString("user_email", "") ?: "").trim()
         val savedName = (prefs.getString("user_name", "") ?: "").trim()
-        val savedPass = (prefs.getString("user_password", "") ?: "").trim()
+        val savedPass = getSecretPref("user_password")
         if ((savedEmail.isNotBlank() || savedUser.isNotBlank()) && !savedEmail.endsWith("@cashbook.local") && !savedUser.endsWith("@cashbook.local")) {
             if (list.none { it.email.equals(savedEmail, ignoreCase = true) || it.username.equals(savedUser, ignoreCase = true) }) {
                 list.add(RegisteredAccount(savedName, savedEmail, savedUser, savedPass))
             }
         }
 
-        if (list.none { it.email.equals("admin@cashbook.com", ignoreCase = true) || it.username.equals("admin", ignoreCase = true) }) {
-            list.add(0, RegisteredAccount("Admin", "admin@cashbook.com", "admin", getSuperAdminMasterPassword()))
-        }
-
         return list
     }
 
-    fun getSuperAdminMasterPassword(): String {
-        val customMaster = prefs.getString("super_admin_master_password", "")?.trim() ?: ""
-        if (customMaster.isNotBlank()) return customMaster
-        // Check if admin account already has a password persisted in registered_accounts_json
-        val jsonStr = prefs.getString("registered_accounts_json", "[]") ?: "[]"
+    private fun readStoredAdminHash(): String {
+        val storedHash = getSecretPref("super_admin_master_hash")
+        if (storedHash.isNotBlank()) return storedHash
+
+        // Transparent migration from pre-existing custom master password (never a hardcoded default)
+        val legacyCustom = getSecretPref("super_admin_master_password")
+        if (legacyCustom.isNotBlank()) {
+            val hashed = SecurityHelper.hashSecret(legacyCustom)
+            putSecretPref("super_admin_master_hash", hashed, commit = true)
+            prefs.edit().remove("super_admin_master_password").apply()
+            return hashed
+        }
+
+        val jsonStr = getSecretPref("registered_accounts_json").ifBlank { "[]" }
         try {
             val arr = JSONArray(jsonStr)
             for (i in 0 until arr.length()) {
@@ -1035,18 +1179,53 @@ class GoogleDriveSyncManager(private val context: Context) {
                 val e = obj.optString("email", "")
                 val u = obj.optString("username", "")
                 val p = obj.optString("pass", "").trim()
-                if ((e.equals("admin@cashbook.com", ignoreCase = true) || u.equals("admin", ignoreCase = true)) && p.isNotBlank()) {
-                    return p
+                if ((e.equals("admin@cashbook.com", ignoreCase = true) || u.equals("admin", ignoreCase = true)) && p.isNotBlank() && p != "superadmin123") {
+                    val hashed = SecurityHelper.hashSecret(p)
+                    putSecretPref("super_admin_master_hash", hashed, commit = true)
+                    return hashed
                 }
             }
         } catch (_: Exception) { }
-        return "superadmin123"
+        return ""
+    }
+
+    fun hasSuperAdminMasterPassword(): Boolean = readStoredAdminHash().isNotBlank()
+
+    fun getAdminLockoutRemainingSeconds(): Long {
+        val untilMs = prefs.getLong("admin_lockout_until_ms", 0L)
+        val remaining = untilMs - System.currentTimeMillis()
+        return if (remaining > 0L) (remaining + 999L) / 1000L else 0L
+    }
+
+    fun claimSuperAdminMasterPassword(initialPass: String): Pair<Boolean, String> {
+        if (hasSuperAdminMasterPassword()) {
+            return Pair(false, "Master Password is already configured. Please enter it to sign in.")
+        }
+        val trimmed = initialPass.trim()
+        if (trimmed.length < 6) {
+            return Pair(false, "Master Password must be at least 6 characters long.")
+        }
+        val hashed = SecurityHelper.hashSecret(trimmed)
+        putSecretPref("super_admin_master_hash", hashed, commit = true)
+        prefs.edit()
+            .remove("super_admin_master_password")
+            .putInt("admin_failed_attempts", 0)
+            .putLong("admin_lockout_until_ms", 0L)
+            .commit()
+        registerUser("Super Admin", "admin@cashbook.com", "admin", hashed)
+        return Pair(true, "Master Password configured and Super Admin unlocked!")
     }
 
     fun setSuperAdminMasterPassword(newPass: String): Boolean {
         val trimmed = newPass.trim()
-        if (trimmed.length < 4) return false
-        prefs.edit().putString("super_admin_master_password", trimmed).apply()
+        if (trimmed.length < 6) return false
+        val hashed = SecurityHelper.hashSecret(trimmed)
+        putSecretPref("super_admin_master_hash", hashed, commit = true)
+        prefs.edit()
+            .remove("super_admin_master_password")
+            .putInt("admin_failed_attempts", 0)
+            .putLong("admin_lockout_until_ms", 0L)
+            .apply()
 
         val accounts = getGlobalAccounts().toMutableList()
         val idx = accounts.indexOfFirst {
@@ -1054,21 +1233,21 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
         if (idx >= 0) {
             val existing = accounts[idx]
-            accounts[idx] = existing.copy(pass = trimmed)
+            accounts[idx] = existing.copy(pass = hashed)
         } else {
-            accounts.add(0, RegisteredAccount("Super Admin", "admin@cashbook.com", "admin", trimmed))
+            accounts.add(0, RegisteredAccount("Super Admin", "admin@cashbook.com", "admin", hashed))
         }
         saveGlobalAccounts(accounts)
 
         if (isSuperAdminLoggedIn()) {
-            prefs.edit().putString("user_password", trimmed).apply()
+            putSecretPref("user_password", hashed)
         }
         return true
     }
 
     fun saveGlobalAccounts(accounts: List<RegisteredAccount>) {
         val existingList = mutableListOf<RegisteredAccount>()
-        val jsonStr = prefs.getString("registered_accounts_json", "[]") ?: "[]"
+        val jsonStr = getSecretPref("registered_accounts_json").ifBlank { "[]" }
         try {
             val arr = JSONArray(jsonStr)
             for (i in 0 until arr.length()) {
@@ -1076,12 +1255,14 @@ class GoogleDriveSyncManager(private val context: Context) {
                 val e = obj.optString("email", "")
                 val u = obj.optString("username", "")
                 if (e.isNotBlank() || u.isNotBlank()) {
+                    val rawPass = obj.optString("pass", "").trim()
+                    val normalizedPass = if (rawPass.isNotBlank()) SecurityHelper.hashSecret(rawPass) else ""
                     existingList.add(
                         RegisteredAccount(
                             name = obj.optString("name", ""),
                             email = e,
                             username = u,
-                            pass = obj.optString("pass", "")
+                            pass = normalizedPass
                         )
                     )
                 }
@@ -1093,6 +1274,7 @@ class GoogleDriveSyncManager(private val context: Context) {
         // Merge incoming accounts into existingList
         accounts.forEach { newAcc ->
             if (newAcc.email.isNotBlank() || newAcc.username.isNotBlank()) {
+                val incomingHashed = if (newAcc.pass.isNotBlank()) SecurityHelper.hashSecret(newAcc.pass) else ""
                 val idx = existingList.indexOfFirst {
                     (it.email.isNotBlank() && it.email.equals(newAcc.email, ignoreCase = true)) ||
                     (it.username.isNotBlank() && it.username.equals(newAcc.username, ignoreCase = true))
@@ -1103,10 +1285,10 @@ class GoogleDriveSyncManager(private val context: Context) {
                         name = if (newAcc.name.isNotBlank()) newAcc.name else current.name,
                         email = if (newAcc.email.isNotBlank()) newAcc.email else current.email,
                         username = if (newAcc.username.isNotBlank()) newAcc.username else current.username,
-                        pass = if (newAcc.pass.isNotBlank()) newAcc.pass else current.pass
+                        pass = if (incomingHashed.isNotBlank()) incomingHashed else current.pass
                     )
                 } else {
-                    existingList.add(newAcc)
+                    existingList.add(newAcc.copy(pass = incomingHashed))
                 }
             }
         }
@@ -1120,7 +1302,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                 put("pass", acc.pass)
             })
         }
-        prefs.edit().putString("registered_accounts_json", arr.toString()).commit()
+        putSecretPref("registered_accounts_json", arr.toString(), commit = true)
     }
 
     fun hasRegisteredAccount(): Boolean {
@@ -1158,7 +1340,8 @@ class GoogleDriveSyncManager(private val context: Context) {
             else "$trimmedUser@cashbook.local"
         } else trimmedEmail
         val finalName = if (trimmedName.isBlank()) (if (trimmedUser.equals("admin", ignoreCase = true)) "Super Admin" else trimmedUser) else trimmedName
-        val finalPass = pass.trim()
+        val rawPass = pass.trim()
+        val hashedPass = if (rawPass.isNotBlank()) SecurityHelper.hashSecret(rawPass) else ""
 
         val isSuperAdmin = finalEmail.equals("admin@cashbook.com", ignoreCase = true) || trimmedUser.equals("admin", ignoreCase = true) || trimmedUser.equals("superadmin", ignoreCase = true)
 
@@ -1167,7 +1350,10 @@ class GoogleDriveSyncManager(private val context: Context) {
             it.email.equals(finalEmail, ignoreCase = true) ||
             it.username.equals(trimmedUser, ignoreCase = true)
         }
-        val newAccount = RegisteredAccount(finalName, finalEmail, trimmedUser, finalPass)
+        val effectiveStoredPass = hashedPass.ifBlank {
+            if (existingIndex >= 0) currentAccounts[existingIndex].pass else ""
+        }
+        val newAccount = RegisteredAccount(finalName, finalEmail, trimmedUser, effectiveStoredPass)
         if (existingIndex >= 0) {
             currentAccounts[existingIndex] = newAccount
         } else {
@@ -1179,13 +1365,19 @@ class GoogleDriveSyncManager(private val context: Context) {
             .putString("user_name", finalName)
             .putString("user_email", finalEmail)
             .putString("username", trimmedUser)
-            .putString("user_password", finalPass)
             .putBoolean("is_user_logged_in", true)
             .putBoolean("is_super_admin", isSuperAdmin)
             .commit()
+        putSecretPref("user_password", effectiveStoredPass, commit = true)
     }
 
     fun registerCustomUser(name: String, email: String, username: String, pass: String) = registerUser(name, email, username, pass)
+
+    fun switchUserAccountAuthorized(acc: RegisteredAccount): Boolean {
+        if (!isSuperAdminLoggedIn()) return false
+        registerUser(acc.name, acc.email, acc.username, acc.pass)
+        return true
+    }
 
     fun loginUser(userOrEmail: String, pass: String): Boolean {
         val trimmedUser = userOrEmail.trim().lowercase()
@@ -1207,49 +1399,60 @@ class GoogleDriveSyncManager(private val context: Context) {
             val isAdminEntry = matchedAccount.email.equals("admin@cashbook.com", ignoreCase = true) ||
                 matchedAccount.username.equals("admin", ignoreCase = true)
             val passMatches = if (isAdminEntry) {
-                trimmedPass == getSuperAdminMasterPassword() ||
-                    (matchedAccount.pass.isNotBlank() && trimmedPass == matchedAccount.pass.trim())
+                verifySuperAdminMasterPassword(trimmedPass) ||
+                    (matchedAccount.pass.isNotBlank() && SecurityHelper.verifySecret(trimmedPass, matchedAccount.pass))
             } else {
-                matchedAccount.pass.trim() == trimmedPass ||
-                    (matchedAccount.pass.isBlank() && trimmedPass.isBlank())
+                matchedAccount.pass.isNotBlank() && SecurityHelper.verifySecret(trimmedPass, matchedAccount.pass)
             }
 
             if (passMatches) {
-                registerUser(matchedAccount.name, matchedAccount.email, matchedAccount.username, if (trimmedPass.isNotBlank()) trimmedPass else matchedAccount.pass)
+                val upgradedPass = if (trimmedPass.isNotBlank()) SecurityHelper.hashSecret(trimmedPass) else matchedAccount.pass
+                registerUser(matchedAccount.name, matchedAccount.email, matchedAccount.username, upgradedPass)
                 return true
             }
-            return false // Password incorrect!
+            return false
         }
 
-        if ((trimmedUser == "admin" || trimmedUser == "superadmin" || trimmedUser == "admin@cashbook.com") &&
-            trimmedPass == getSuperAdminMasterPassword()) {
-            registerUser("Super Admin", "admin@cashbook.com", "admin", trimmedPass)
-            return true
+        if (trimmedUser == "admin" || trimmedUser == "superadmin" || trimmedUser == "admin@cashbook.com") {
+            return loginSuperAdminWithPassword(trimmedPass)
         }
 
-        return false // Account does not exist
+        return false
     }
 
     fun loginSuperAdmin(user: String, pass: String): Boolean = loginUser(user, pass)
 
+    private fun verifySuperAdminMasterPassword(candidatePass: String): Boolean {
+        if (getAdminLockoutRemainingSeconds() > 0L) return false
+        val trimmed = candidatePass.trim()
+        if (trimmed.isBlank()) return false
+
+        val storedHash = readStoredAdminHash()
+        val isValid = storedHash.isNotBlank() && SecurityHelper.verifySecret(trimmed, storedHash)
+        if (isValid) {
+            prefs.edit()
+                .putInt("admin_failed_attempts", 0)
+                .putLong("admin_lockout_until_ms", 0L)
+                .apply()
+            return true
+        }
+
+        val attempts = prefs.getInt("admin_failed_attempts", 0) + 1
+        val editor = prefs.edit().putInt("admin_failed_attempts", attempts)
+        if (attempts >= 5) {
+            val multiplier = (attempts - 4).coerceAtMost(4)
+            editor.putLong("admin_lockout_until_ms", System.currentTimeMillis() + 30_000L * multiplier)
+        }
+        editor.apply()
+        return false
+    }
+
     fun loginSuperAdminWithPassword(pass: String): Boolean {
         val trimmed = pass.trim()
         if (trimmed.isBlank()) return false
-
-        val masterPass = getSuperAdminMasterPassword()
-        val globalAccounts = getGlobalAccounts()
-        val adminAccount = globalAccounts.firstOrNull {
-            it.email.equals("admin@cashbook.com", ignoreCase = true) || it.username.equals("admin", ignoreCase = true)
-        }
-        val hasCustomMaster = !prefs.getString("super_admin_master_password", "").isNullOrBlank()
-        val isValid = if (hasCustomMaster) {
-            trimmed == masterPass
-        } else {
-            trimmed == masterPass || (adminAccount != null && adminAccount.pass.isNotBlank() && trimmed == adminAccount.pass.trim())
-        }
-
-        if (isValid) {
-            registerUser("Super Admin", "admin@cashbook.com", "admin", masterPass)
+        if (verifySuperAdminMasterPassword(trimmed)) {
+            val hashed = readStoredAdminHash()
+            registerUser("Super Admin", "admin@cashbook.com", "admin", hashed)
             return true
         }
         return false
@@ -1267,6 +1470,8 @@ class GoogleDriveSyncManager(private val context: Context) {
             .remove("username")
             .remove("user_name")
             .remove("user_password")
+            .remove("firebase_auth_token")
+            .remove("firebase_auth_token_expiry")
             .remove("email")
             .remove("name")
             .remove("google_email")
@@ -1315,8 +1520,13 @@ class GoogleDriveSyncManager(private val context: Context) {
     fun resetPassword(userOrEmail: String, newPass: String): Boolean {
         val trimmed = userOrEmail.trim().lowercase()
         val newTrimmedPass = newPass.trim()
-        if (trimmed.isBlank() || newTrimmedPass.isBlank()) return false
+        if (trimmed.isBlank() || newTrimmedPass.length < 6) return false
         if (trimmed == "admin" || trimmed == "superadmin" || trimmed == "admin@cashbook.com") return false
+
+        val activeEmail = getEmail().trim().lowercase()
+        val isAuthorizedCaller = isSuperAdminLoggedIn() ||
+            (isUserLoggedIn() && (activeEmail == trimmed || (activeEmail.contains("@") && activeEmail.substringBefore("@") == trimmed)))
+        if (!isAuthorizedCaller) return false
 
         val globalAccounts = getGlobalAccounts().toMutableList()
         val index = globalAccounts.indexOfFirst { acc ->
@@ -1337,14 +1547,15 @@ class GoogleDriveSyncManager(private val context: Context) {
                 existing.username.equals("superadmin", ignoreCase = true)) {
                 return false
             }
-            val updated = RegisteredAccount(existing.name, existing.email, existing.username, newTrimmedPass)
+            val hashedNewPass = SecurityHelper.hashSecret(newTrimmedPass)
+            val updated = RegisteredAccount(existing.name, existing.email, existing.username, hashedNewPass)
             globalAccounts[index] = updated
             saveGlobalAccounts(globalAccounts)
 
             val currentEmail = (prefs.getString("user_email", "") ?: "").trim().lowercase()
             val currentUsername = (prefs.getString("username", "") ?: "").trim().lowercase()
             if (trimmed == currentEmail || trimmed == currentUsername || existing.email.lowercase() == currentEmail) {
-                prefs.edit().putString("user_password", newTrimmedPass).apply()
+                putSecretPref("user_password", hashedNewPass)
             }
             return true
         }
@@ -1355,16 +1566,11 @@ class GoogleDriveSyncManager(private val context: Context) {
             val finalEmail = if (savedEmail.isNotBlank()) savedEmail else if (trimmed.contains("@")) trimmed else "$trimmed@cashbook.local"
             val finalName = if (trimmed.contains("@")) trimmed.substringBefore("@").replaceFirstChar { it.uppercase() } else trimmed.replaceFirstChar { it.uppercase() }
             val finalUser = if (savedUser.isNotBlank()) savedUser else trimmed
-            registerUser(finalName, finalEmail, finalUser, newTrimmedPass)
+            registerUser(finalName, finalEmail, finalUser, SecurityHelper.hashSecret(newTrimmedPass))
             return true
         }
 
-        // Fallback for any email or username supplied during reset: register or update account so user can sign in immediately
-        val autoName = if (trimmed.contains("@")) trimmed.substringBefore("@").replaceFirstChar { it.uppercase() } else trimmed.replaceFirstChar { it.uppercase() }
-        val autoEmail = if (trimmed.contains("@")) trimmed else "$trimmed@cashbook.local"
-        val autoUser = if (trimmed.contains("@")) trimmed.substringBefore("@") else trimmed
-        registerUser(autoName, autoEmail, autoUser, newTrimmedPass)
-        return true
+        return false
     }
 
     // --- Database Backup Serialization ---
@@ -1385,25 +1591,13 @@ class GoogleDriveSyncManager(private val context: Context) {
         root.put("timestamp", System.currentTimeMillis())
         root.put("device_id", getDeviceId())
 
-        // Save Account Credentials Metadata to Cloud Backup
+        // Store non-sensitive account identity metadata only (never write passwords into backups)
         val accountObj = JSONObject().apply {
             put("username", prefs.getString("username", ""))
             put("user_email", prefs.getString("user_email", ""))
             put("user_name", prefs.getString("user_name", ""))
-            put("user_password", prefs.getString("user_password", ""))
         }
         root.put("account_info", accountObj)
-
-        val globalAccountsArr = JSONArray()
-        getGlobalAccounts().forEach { acc ->
-            globalAccountsArr.put(JSONObject().apply {
-                put("name", acc.name)
-                put("email", acc.email)
-                put("username", acc.username)
-                put("pass", acc.pass)
-            })
-        }
-        root.put("global_accounts", globalAccountsArr)
 
         // Businesses array
         val bizArray = JSONArray()
@@ -1674,14 +1868,14 @@ class GoogleDriveSyncManager(private val context: Context) {
                 val accArr = root.getJSONArray("global_accounts")
                 val remoteTs = root.optLong("timestamp", 0L)
                 val existingLocal = getGlobalAccounts()
-                val activeLocalPass = (prefs.getString("user_password", "") ?: "").trim()
+                val activeLocalPass = getSecretPref("user_password").trim()
                 val activeLocalEmail = getEmail().trim().lowercase()
                 val restoredList = mutableListOf<RegisteredAccount>()
                 for (i in 0 until accArr.length()) {
                     val obj = accArr.getJSONObject(i)
                     val rEmail = obj.optString("email", "")
                     val rUser = obj.optString("username", "")
-                    var rPass = obj.optString("pass", "")
+                    var rPass = obj.optString("pass", "").trim()
 
                     val cleanREmail = rEmail.trim().lowercase()
                     val resetKey = "pw_reset_ts_" + (cleanREmail.ifBlank { rUser.trim().lowercase() }).replace(Regex("[^a-zA-Z0-9_]"), "_")
@@ -1694,6 +1888,12 @@ class GoogleDriveSyncManager(private val context: Context) {
                         rPass = activeLocalPass
                     } else if (localResetTs > remoteTs && matchedLocal != null && matchedLocal.pass.isNotBlank()) {
                         rPass = matchedLocal.pass
+                    } else if (rPass.isBlank() && matchedLocal != null && matchedLocal.pass.isNotBlank()) {
+                        rPass = matchedLocal.pass
+                    }
+
+                    if (rPass.isNotBlank() && !SecurityHelper.isHashedSecret(rPass)) {
+                        rPass = SecurityHelper.hashSecret(rPass)
                     }
 
                     restoredList.add(
@@ -2266,13 +2466,14 @@ class GoogleDriveSyncManager(private val context: Context) {
     // --- Firebase Cloud & Google Drive REST Communications ---
 
     private fun getFirebaseAuthToken(): String? {
-        val cachedToken = prefs.getString("firebase_auth_token", null)
+        val cachedToken = getSecretPref("firebase_auth_token").ifBlank { null }
         val tokenExpiry = prefs.getLong("firebase_auth_token_expiry", 0L)
         if (!cachedToken.isNullOrBlank() && System.currentTimeMillis() < tokenExpiry) {
             return cachedToken
         }
         try {
-            val url = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$firebaseApiKey"
+            val encodedApiKey = SecurityHelper.urlEncode(getIdentityToolkitApiKey())
+            val url = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$encodedApiKey"
             val bodyJson = JSONObject().apply {
                 put("returnSecureToken", true)
             }.toString().toRequestBody("application/json".toMediaType())
@@ -2284,8 +2485,8 @@ class GoogleDriveSyncManager(private val context: Context) {
                     val token = json.optString("idToken", "")
                     val expiresIn = json.optString("expiresIn", "3600").toLongOrNull() ?: 3600L
                     if (token.isNotBlank()) {
+                        putSecretPref("firebase_auth_token", token)
                         prefs.edit()
-                            .putString("firebase_auth_token", token)
                             .putLong("firebase_auth_token_expiry", System.currentTimeMillis() + (expiresIn - 300) * 1000)
                             .apply()
                         return token
@@ -3098,9 +3299,16 @@ class GoogleDriveSyncManager(private val context: Context) {
         )
     }
 
+    private fun isSafeResourceSegment(segment: String): Boolean {
+        return segment.isNotBlank() && !segment.contains('/') && !segment.contains('\\') && !segment.contains("..")
+    }
+
     private fun patchOrPostFirestoreDoc(collection: String, docId: String, payloadJson: JSONObject, idToken: String?): Boolean {
-        val projId = getFirebaseProjectId()
-        val apiKey = getFirebaseApiKey()
+        if (!isSafeResourceSegment(collection) || !isSafeResourceSegment(docId)) return false
+        val encProjId = SecurityHelper.urlEncode(getFirebaseProjectId())
+        val encApiKey = SecurityHelper.urlEncode(getFirebaseApiKey())
+        val encCollection = SecurityHelper.urlEncode(collection)
+        val encDocId = SecurityHelper.urlEncode(docId)
         val body = payloadJson.toString().toRequestBody("application/json".toMediaType())
 
         val fieldsObj = payloadJson.optJSONObject("fields")
@@ -3108,11 +3316,11 @@ class GoogleDriveSyncManager(private val context: Context) {
             if (fieldsObj != null) {
                 val keys = fieldsObj.keys()
                 while (keys.hasNext()) {
-                    append("updateMask.fieldPaths=${keys.next()}&")
+                    append("updateMask.fieldPaths=${SecurityHelper.urlEncode(keys.next())}&")
                 }
             }
         }
-        val patchUrl = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/$collection/$docId?${maskParams}key=$apiKey"
+        val patchUrl = "https://firestore.googleapis.com/v1/projects/$encProjId/databases/(default)/documents/$encCollection/$encDocId?${maskParams}key=$encApiKey"
         val patchBuilder = Request.Builder().url(patchUrl)
         if (!idToken.isNullOrBlank()) patchBuilder.addHeader("Authorization", "Bearer $idToken")
 
@@ -3120,7 +3328,7 @@ class GoogleDriveSyncManager(private val context: Context) {
             client.newCall(patchBuilder.patch(body).build()).execute().use { res ->
                 if (res.isSuccessful) return true
                 if (res.code == 404) {
-                    val postUrl = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/$collection?documentId=$docId&key=$apiKey"
+                    val postUrl = "https://firestore.googleapis.com/v1/projects/$encProjId/databases/(default)/documents/$encCollection?documentId=$encDocId&key=$encApiKey"
                     val postBuilder = Request.Builder().url(postUrl)
                     if (!idToken.isNullOrBlank()) postBuilder.addHeader("Authorization", "Bearer $idToken")
                     client.newCall(postBuilder.post(body).build()).execute().use { postRes ->
@@ -3135,9 +3343,12 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     private fun fetchFirestoreFields(collection: String, docId: String, idToken: String?): JSONObject? {
-        val projId = getFirebaseProjectId()
-        val apiKey = getFirebaseApiKey()
-        val url = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/$collection/$docId?key=$apiKey"
+        if (!isSafeResourceSegment(collection) || !isSafeResourceSegment(docId)) return null
+        val encProjId = SecurityHelper.urlEncode(getFirebaseProjectId())
+        val encApiKey = SecurityHelper.urlEncode(getFirebaseApiKey())
+        val encCollection = SecurityHelper.urlEncode(collection)
+        val encDocId = SecurityHelper.urlEncode(docId)
+        val url = "https://firestore.googleapis.com/v1/projects/$encProjId/databases/(default)/documents/$encCollection/$encDocId?key=$encApiKey"
         val reqBuilder = Request.Builder().url(url)
         if (!idToken.isNullOrBlank()) reqBuilder.addHeader("Authorization", "Bearer $idToken")
         return try {
@@ -4052,14 +4263,18 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             val projId = getFirebaseProjectId()
             val apiKey = getFirebaseApiKey()
+            val encProjId = SecurityHelper.urlEncode(projId)
+            val encApiKey = SecurityHelper.urlEncode(apiKey)
 
             // 1. Check Firestore ONLY for docs owned by this user (never pull or overwrite other teammates' personal backups)
             val ownedDocIds = mutableListOf<String>()
             ownedDocIds.add(primaryDocId)
 
             for (docId in candidateDocIds) {
+                if (!isSafeResourceSegment(docId)) continue
                 try {
-                    val getUrl = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/cashbooks/$docId?key=$apiKey"
+                    val encDocId = SecurityHelper.urlEncode(docId)
+                    val getUrl = "https://firestore.googleapis.com/v1/projects/$encProjId/databases/(default)/documents/cashbooks/$encDocId?key=$encApiKey"
                     val getReqBuilder = Request.Builder().url(getUrl)
                     if (!idToken.isNullOrBlank()) {
                         getReqBuilder.addHeader("Authorization", "Bearer $idToken")
@@ -4174,7 +4389,9 @@ class GoogleDriveSyncManager(private val context: Context) {
             var syncSource = "Firebase Cloud"
 
             for (cDocId in ownedDocIds) {
-                val patchUrl = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/cashbooks/$cDocId?updateMask.fieldPaths=userEmail&updateMask.fieldPaths=dataJson&updateMask.fieldPaths=updatedAt&key=$apiKey"
+                if (!isSafeResourceSegment(cDocId)) continue
+                val encCDocId = SecurityHelper.urlEncode(cDocId)
+                val patchUrl = "https://firestore.googleapis.com/v1/projects/$encProjId/databases/(default)/documents/cashbooks/$encCDocId?updateMask.fieldPaths=userEmail&updateMask.fieldPaths=dataJson&updateMask.fieldPaths=updatedAt&key=$encApiKey"
                 val patchReqBuilder = Request.Builder().url(patchUrl)
                 if (!idToken.isNullOrBlank()) {
                     patchReqBuilder.addHeader("Authorization", "Bearer $idToken")
@@ -4187,7 +4404,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                             syncSuccess = true
                             syncSource = "Firebase Firestore"
                         } else if (response.code == 404) {
-                            val postUrl = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/cashbooks?documentId=$cDocId&key=$apiKey"
+                            val postUrl = "https://firestore.googleapis.com/v1/projects/$encProjId/databases/(default)/documents/cashbooks?documentId=$encCDocId&key=$encApiKey"
                             val postReqBuilder = Request.Builder().url(postUrl)
                             if (!idToken.isNullOrBlank()) {
                                 postReqBuilder.addHeader("Authorization", "Bearer $idToken")
@@ -4225,7 +4442,9 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             // Fallback to Realtime Database REST
             try {
-                val rtdbUrl = "https://$projId-default-rtdb.firebaseio.com/cashbooks/$primaryDocId.json" + if (!idToken.isNullOrBlank()) "?auth=$idToken" else "?key=$apiKey"
+                val encPrimaryDocId = SecurityHelper.urlEncode(primaryDocId)
+                val authParam = if (!idToken.isNullOrBlank()) "?auth=${SecurityHelper.urlEncode(idToken)}" else "?key=$encApiKey"
+                val rtdbUrl = "https://$encProjId-default-rtdb.firebaseio.com/cashbooks/$encPrimaryDocId.json$authParam"
                 val rtdbBody = finalJson.toRequestBody("application/json".toMediaType())
                 val rtdbReq = Request.Builder().url(rtdbUrl).put(rtdbBody).build()
                 client.newCall(rtdbReq).execute().use { rtdbRes ->
@@ -4328,10 +4547,10 @@ class GoogleDriveSyncManager(private val context: Context) {
 
             val hasFirebaseSession = isUserLoggedIn() && isRealCloudAccount()
 
-            if (fileId != null) {
+            if (fileId != null && isSafeResourceSegment(fileId)) {
                 var didRestore = false
                 if (allowRestore || isLocalEmpty) {
-                    val downloadUrl = "https://www.googleapis.com/drive/v3/files/$fileId?alt=media"
+                    val downloadUrl = "https://www.googleapis.com/drive/v3/files/${SecurityHelper.urlEncode(fileId)}?alt=media"
                     val downloadRequest = Request.Builder()
                         .url(downloadUrl)
                         .addHeader("Authorization", "Bearer $token")
@@ -4405,9 +4624,9 @@ class GoogleDriveSyncManager(private val context: Context) {
 
     suspend fun pingCloudConnection(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {
-            val projId = getFirebaseProjectId()
-            val apiKey = getFirebaseApiKey()
-            val firestoreUrl = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/users?key=$apiKey"
+            val encProjId = SecurityHelper.urlEncode(getFirebaseProjectId())
+            val encApiKey = SecurityHelper.urlEncode(getFirebaseApiKey())
+            val firestoreUrl = "https://firestore.googleapis.com/v1/projects/$encProjId/databases/(default)/documents/users?key=$encApiKey"
             val req = Request.Builder()
                 .url(firestoreUrl)
                 .get()
@@ -4510,7 +4729,10 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     private fun uploadToDrive(token: String, content: String, fileId: String) {
-        val url = "https://www.googleapis.com/upload/drive/v3/files/$fileId?uploadType=media"
+        if (!isSafeResourceSegment(fileId)) {
+            throw IllegalArgumentException("Invalid Google Drive file identifier")
+        }
+        val url = "https://www.googleapis.com/upload/drive/v3/files/${SecurityHelper.urlEncode(fileId)}?uploadType=media"
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val body = content.toRequestBody(mediaType)
 

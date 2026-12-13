@@ -25,7 +25,7 @@ class GeminiService {
             return@withContext null
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${SecurityHelper.urlEncode(apiKey)}"
 
         val prompt = """
             You are an expert bookkeeping AI. Parse the following natural language finance record into a structured JSON object.
@@ -74,7 +74,6 @@ class GeminiService {
                     return@withContext null
                 }
                 val responseString = response.body?.string() ?: return@withContext null
-                Log.d("GeminiService", "Raw Response: $responseString")
 
                 val root = JSONObject(responseString)
                 val candidates = root.getJSONArray("candidates")
@@ -104,7 +103,7 @@ class GeminiService {
             return@withContext "Gemini API key is not configured. Please add your key to the AI Studio Secrets panel."
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=${SecurityHelper.urlEncode(apiKey)}"
 
         val jsonRequest = JSONObject().apply {
             put("contents", org.json.JSONArray().apply {
