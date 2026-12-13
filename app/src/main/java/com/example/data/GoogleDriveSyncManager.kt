@@ -387,6 +387,54 @@ class GoogleDriveSyncManager(private val context: Context) {
 
     fun isUserSignedIn(): Boolean = isUserLoggedIn() || hasGoogleDriveToken()
 
+    fun getPendingCloudAccountStatus(): String =
+        (prefs.getString("pending_cloud_account_status", "") ?: "").trim()
+
+    fun getPendingCloudAccountEmail(): String =
+        (prefs.getString("pending_cloud_account_email", "") ?: "").trim().lowercase()
+
+    fun hasPendingCloudAccountSync(email: String = getEmail()): Boolean {
+        val cleanEmail = email.trim().lowercase()
+        val pendingEmail = getPendingCloudAccountEmail()
+        val status = getPendingCloudAccountStatus()
+        return cleanEmail.isNotBlank() &&
+            !cleanEmail.endsWith(".local") &&
+            pendingEmail == cleanEmail &&
+            status.isNotBlank()
+    }
+
+    fun markPendingCloudAccountSync(
+        email: String,
+        name: String,
+        username: String,
+        plainPass: String,
+        status: String = "PENDING_CREATE"
+    ) {
+        val cleanEmail = email.trim().lowercase()
+        if (cleanEmail.isBlank() || cleanEmail.endsWith(".local")) return
+        prefs.edit()
+            .putString("pending_cloud_account_email", cleanEmail)
+            .putString("pending_cloud_account_name", name.trim())
+            .putString("pending_cloud_account_username", username.trim().lowercase())
+            .putString("pending_cloud_account_status", status)
+            .commit()
+        if (plainPass.trim().isNotBlank() && status == "PENDING_CREATE") {
+            putSecretPref("pending_cloud_account_pass", plainPass.trim(), commit = true)
+        } else {
+            putSecretPref("pending_cloud_account_pass", "", commit = true)
+        }
+    }
+
+    fun clearPendingCloudAccountSync() {
+        prefs.edit()
+            .remove("pending_cloud_account_email")
+            .remove("pending_cloud_account_name")
+            .remove("pending_cloud_account_username")
+            .remove("pending_cloud_account_status")
+            .remove("pending_cloud_account_pass")
+            .commit()
+    }
+
     // --- Firestore REST Helper Methods ---
 
     private fun buildFirestoreFields(vararg pairs: Pair<String, Any>): JSONObject {
@@ -416,11 +464,11 @@ class GoogleDriveSyncManager(private val context: Context) {
         return RegisteredAccount(name, email, username, pass)
     }
 
-    private fun syncUserToMasterCloud(acc: RegisteredAccount) {
-        try {
+    private fun syncUserToMasterCloud(acc: RegisteredAccount): Boolean {
+        return try {
             val cleanEmail = acc.email.trim().lowercase()
             val cleanUser = acc.username.trim().lowercase()
-            if (cleanEmail.isBlank() && cleanUser.isBlank()) return
+            if (cleanEmail.isBlank() && cleanUser.isBlank()) return false
 
             val targetKey = cleanEmail.ifBlank { cleanUser }
             val docId = "user_" + targetKey.replace(Regex("[^a-zA-Z0-9_]"), "_")
@@ -433,12 +481,14 @@ class GoogleDriveSyncManager(private val context: Context) {
                 "updatedAt" to System.currentTimeMillis()
             )
             val idToken = getFirebaseAuthToken()
-            patchOrPostFirestoreDoc("users", docId, payload, idToken)
+            val usersOk = patchOrPostFirestoreDoc("users", docId, payload, idToken)
             // Mirror inside cashbooks collection so direct lookup works even if /users collection rules differ
             val mirrorId = "useraccount_" + targetKey.replace(Regex("[^a-zA-Z0-9_]"), "_")
-            patchOrPostFirestoreDoc("cashbooks", mirrorId, payload, idToken)
+            val mirrorOk = patchOrPostFirestoreDoc("cashbooks", mirrorId, payload, idToken)
+            usersOk || mirrorOk
         } catch (e: Exception) {
             Log.e("GoogleDriveSyncManager", "Error syncing user to Firestore", e)
+            false
         }
     }
 
@@ -865,13 +915,57 @@ class GoogleDriveSyncManager(private val context: Context) {
         return sendAutomaticPasswordResetEmail(email).first
     }
 
+    fun registerUserOffline(name: String, email: String, username: String, pass: String): Pair<Boolean, String> {
+        val cleanEmail = email.trim().lowercase()
+        val cleanPass = pass.trim()
+        val cleanName = name.trim()
+        val cleanUser = username.trim().lowercase().ifBlank {
+            if (cleanEmail.contains("@")) cleanEmail.substringBefore("@")
+            else cleanName.replace(" ", "").lowercase().ifBlank { "user" }
+        }
+
+        val isValidEmail = cleanEmail.isNotBlank() &&
+            !cleanEmail.endsWith(".local") &&
+            android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()
+        if (!isValidEmail) {
+            return Pair(false, "Please enter a valid email address (e.g., rbmengal@live.com).")
+        }
+        if (cleanPass.length < 6) {
+            return Pair(false, "Password must be at least 6 characters long.")
+        }
+
+        val existingLocal = getGlobalAccounts().find {
+            it.email.equals(cleanEmail, ignoreCase = true) ||
+                (cleanUser.isNotBlank() && it.username.equals(cleanUser, ignoreCase = true))
+        }
+        if (existingLocal != null) {
+            val storedPass = existingLocal.pass.trim()
+            if (storedPass.isNotBlank() && !SecurityHelper.verifySecret(cleanPass, storedPass)) {
+                return Pair(false, "An account with email '$cleanEmail' already exists on this device. Switch to Sign In.")
+            }
+            val hashedPass = SecurityHelper.hashSecret(cleanPass)
+            registerUser(existingLocal.name.ifBlank { cleanName }, existingLocal.email, existingLocal.username, hashedPass)
+            if (getPendingCloudAccountEmail() == cleanEmail || getFirebaseAuthToken().isNullOrBlank()) {
+                markPendingCloudAccountSync(cleanEmail, existingLocal.name.ifBlank { cleanName }, existingLocal.username, cleanPass, "PENDING_CREATE")
+            }
+            return Pair(true, "EXISTING_LOCAL_ACCOUNT_SIGNED_IN")
+        }
+
+        val hashedPass = SecurityHelper.hashSecret(cleanPass)
+        registerUser(cleanName.ifBlank { cleanUser }, cleanEmail, cleanUser, hashedPass)
+        markPendingCloudAccountSync(cleanEmail, cleanName.ifBlank { cleanUser }, cleanUser, cleanPass, "PENDING_CREATE")
+        return Pair(true, "OFFLINE_SAVED_PENDING_CLOUD")
+    }
+
     suspend fun registerUserCloud(name: String, email: String, username: String, pass: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase()
         val cleanUser = username.trim().lowercase()
         val cleanPass = pass.trim()
 
         // 1. Strict Email Format Validation
-        val isValidEmail = cleanEmail.isNotBlank() && android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()
+        val isValidEmail = cleanEmail.isNotBlank() &&
+            !cleanEmail.endsWith(".local") &&
+            android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()
         if (!isValidEmail) {
             return@withContext Pair(false, "Please enter a valid email address (e.g., rbmengal@live.com).")
         }
@@ -886,7 +980,10 @@ class GoogleDriveSyncManager(private val context: Context) {
         val cloudAccounts = if (directExisting != null) listOf(directExisting) else fetchFirebaseAccountsCloud()
         val existingAcc = directExisting
             ?: cloudAccounts.find { it.email.lowercase() == cleanEmail || (cleanUser.isNotBlank() && it.username.lowercase() == cleanUser) }
-            ?: getGlobalAccounts().find { it.email.lowercase() == cleanEmail || (cleanUser.isNotBlank() && it.username.lowercase() == cleanUser) }
+            ?: getGlobalAccounts().find {
+                (it.email.lowercase() == cleanEmail || (cleanUser.isNotBlank() && it.username.lowercase() == cleanUser)) &&
+                    !hasPendingCloudAccountSync(cleanEmail)
+            }
 
         if (existingAcc != null) {
             val storedPass = existingAcc.pass.trim()
@@ -896,13 +993,17 @@ class GoogleDriveSyncManager(private val context: Context) {
             Log.i("GoogleDriveSyncManager", "Existing account verified for $cleanEmail. Restoring account session.")
             val hashedPass = SecurityHelper.hashSecret(cleanPass)
             registerUser(existingAcc.name.ifBlank { name.trim() }, existingAcc.email, existingAcc.username, hashedPass)
-            syncUserToMasterCloud(existingAcc.copy(pass = hashedPass))
+            val syncedMaster = syncUserToMasterCloud(existingAcc.copy(pass = hashedPass))
+            if (syncedMaster) {
+                clearPendingCloudAccountSync()
+            }
             return@withContext Pair(true, "EXISTING_ACCOUNT_RESTORED")
         }
 
         val hashedPass = SecurityHelper.hashSecret(cleanPass)
         val acc = RegisteredAccount(name.trim(), cleanEmail, cleanUser, hashedPass)
         val activeApiKey = getIdentityToolkitApiKey()
+        var firebaseAuthSynced = false
 
         // 4. Register in Firebase Auth so automatic password reset emails work for every user
         if (activeApiKey.startsWith("AIza")) {
@@ -923,6 +1024,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                         if (idToken.isNotBlank()) {
                             putSecretPref("firebase_auth_token", idToken)
                         }
+                        firebaseAuthSynced = true
                     } else if (bodyStr.contains("EMAIL_EXISTS")) {
                         authEmailAlreadyExists = true
                     }
@@ -935,22 +1037,33 @@ class GoogleDriveSyncManager(private val context: Context) {
                         put("returnSecureToken", true)
                     }.toString().toRequestBody("application/json".toMediaType())
                     var verifiedExisting = false
-                    client.newCall(Request.Builder().url(signInUrl).post(signInPayload).build()).execute().use { res ->
-                        val b = res.body?.string() ?: ""
-                        if (res.isSuccessful && b.isNotBlank()) {
-                            val json = JSONObject(b)
-                            val idToken = json.optString("idToken", "")
-                            if (idToken.isNotBlank()) {
-                                putSecretPref("firebase_auth_token", idToken)
+                    var networkFailedOnVerify = false
+                    try {
+                        client.newCall(Request.Builder().url(signInUrl).post(signInPayload).build()).execute().use { res ->
+                            val b = res.body?.string() ?: ""
+                            if (res.isSuccessful && b.isNotBlank()) {
+                                val json = JSONObject(b)
+                                val idToken = json.optString("idToken", "")
+                                if (idToken.isNotBlank()) {
+                                    putSecretPref("firebase_auth_token", idToken)
+                                }
+                                verifiedExisting = true
                             }
-                            verifiedExisting = true
                         }
+                    } catch (_: Exception) {
+                        networkFailedOnVerify = true
+                    }
+                    if (networkFailedOnVerify) {
+                        registerUser(name.trim(), cleanEmail, cleanUser, hashedPass)
+                        markPendingCloudAccountSync(cleanEmail, name.trim(), cleanUser, cleanPass, "PENDING_CREATE")
+                        return@withContext Pair(true, "OFFLINE_SAVED_PENDING_CLOUD")
                     }
                     if (!verifiedExisting) {
                         return@withContext Pair(false, "An account with email '$cleanEmail' already exists. Please switch to Sign In with your password (or use Forgot Password).")
                     }
                     registerUser(name.trim(), cleanEmail, cleanUser, hashedPass)
                     syncUserToMasterCloud(acc)
+                    clearPendingCloudAccountSync()
                     return@withContext Pair(true, "EXISTING_ACCOUNT_RESTORED")
                 }
             } catch (e: Exception) {
@@ -960,9 +1073,120 @@ class GoogleDriveSyncManager(private val context: Context) {
 
         // 5. Register locally & push to Online Cloud Master Directory + cashbooks mirror
         registerUser(name.trim(), cleanEmail, cleanUser, hashedPass)
-        syncUserToMasterCloud(acc)
+        val firestoreMasterSynced = syncUserToMasterCloud(acc)
 
+        if (!firebaseAuthSynced && !firestoreMasterSynced) {
+            markPendingCloudAccountSync(cleanEmail, name.trim(), cleanUser, cleanPass, "PENDING_CREATE")
+            return@withContext Pair(true, "OFFLINE_SAVED_PENDING_CLOUD")
+        }
+
+        clearPendingCloudAccountSync()
         Pair(true, "Account registered & synced to Cloud Database! You can Sign In from any device.")
+    }
+
+    suspend fun syncPendingCloudAccountIfNeeded(dao: LedgerDao): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val currentEmail = getEmail().trim().lowercase()
+        if (!hasPendingCloudAccountSync(currentEmail)) {
+            return@withContext Pair(true, "")
+        }
+        val status = getPendingCloudAccountStatus()
+        if (status == "CONFLICT_NEEDS_LOGIN") {
+            return@withContext Pair(false, "CONFLICT_NEEDS_LOGIN")
+        }
+        val pendingEmail = getPendingCloudAccountEmail()
+        val pendingName = (prefs.getString("pending_cloud_account_name", "") ?: "").ifBlank { getName() }
+        val pendingUser = (prefs.getString("pending_cloud_account_username", "") ?: "").ifBlank {
+            pendingEmail.substringBefore("@")
+        }
+        val pendingPass = getSecretPref("pending_cloud_account_pass").trim()
+        if (pendingPass.length < 6) {
+            markPendingCloudAccountSync(pendingEmail, pendingName, pendingUser, "", "CONFLICT_NEEDS_LOGIN")
+            return@withContext Pair(false, "CONFLICT_NEEDS_LOGIN")
+        }
+
+        val (ok, msg) = registerUserCloud(pendingName, pendingEmail, pendingUser, pendingPass)
+        if (ok) {
+            if (msg == "OFFLINE_SAVED_PENDING_CLOUD") {
+                return@withContext Pair(false, "OFFLINE")
+            }
+            clearPendingCloudAccountSync()
+            // Preserve locally created offline businesses & push them up first
+            val localModTs = prefs.getLong("local_db_last_modified_ts", 0L)
+            if (localModTs <= 0L) {
+                markLocalDbModified()
+            }
+            return@withContext Pair(true, "CLOUD_ACCOUNT_CREATED")
+        }
+
+        if (msg.contains("already exists", ignoreCase = true)) {
+            markPendingCloudAccountSync(pendingEmail, pendingName, pendingUser, "", "CONFLICT_NEEDS_LOGIN")
+            return@withContext Pair(false, "CONFLICT_NEEDS_LOGIN")
+        }
+        Pair(false, msg)
+    }
+
+    suspend fun migrateLocalBusinessesToEmail(targetEmail: String, dao: LedgerDao) = withContext(Dispatchers.IO) {
+        val cleanTarget = targetEmail.trim().lowercase()
+        if (cleanTarget.isBlank() || cleanTarget.endsWith(".local")) return@withContext
+        val allBusinesses = dao.getAllBusinessesList()
+        var migrated = false
+        allBusinesses.forEach { biz ->
+            val owner = biz.userEmail.trim().lowercase()
+            val isLegacyOffline = (owner == "offline@cashbook.local" || owner == "offline_user@cashbook.local" || owner.isBlank()) &&
+                !biz.name.equals("Offline Business", ignoreCase = true) &&
+                !biz.name.equals("Offline User's Business", ignoreCase = true)
+            if (isLegacyOffline) {
+                dao.updateBusiness(biz.copy(userEmail = cleanTarget, isSynced = false))
+                migrated = true
+            }
+        }
+        if (migrated) {
+            markLocalDbModified()
+        }
+    }
+
+    suspend fun linkPendingAccountWithCloudLogin(
+        emailOrUser: String,
+        pass: String,
+        dao: LedgerDao
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanInput = emailOrUser.trim()
+        val cleanPass = pass.trim()
+        if (cleanInput.isBlank() || cleanPass.isBlank()) {
+            return@withContext Pair(false, "Please enter your email and password.")
+        }
+        val oldPendingEmail = getPendingCloudAccountEmail()
+        val loggedIn = loginUserCloud(cleanInput, cleanPass)
+        if (!loggedIn) {
+            val exists = checkEmailExistsCloud(cleanInput)
+            val errMsg = if (exists) {
+                "Incorrect password for '$cleanInput'. Use Forgot Password if needed."
+            } else {
+                "Account '$cleanInput' not found on Cloud."
+            }
+            return@withContext Pair(false, errMsg)
+        }
+
+        val verifiedEmail = getEmail().trim().lowercase()
+        val allBusinesses = dao.getAllBusinessesList()
+        var migrated = false
+        allBusinesses.forEach { biz ->
+            val owner = biz.userEmail.trim().lowercase()
+            val shouldClaim = (oldPendingEmail.isNotBlank() && owner == oldPendingEmail) ||
+                ((owner == "offline@cashbook.local" || owner == "offline_user@cashbook.local" || owner.isBlank()) &&
+                    !biz.name.equals("Offline Business", ignoreCase = true) &&
+                    !biz.name.equals("Offline User's Business", ignoreCase = true))
+            if (shouldClaim && verifiedEmail.isNotBlank()) {
+                dao.updateBusiness(biz.copy(userEmail = verifiedEmail, isSynced = false))
+                migrated = true
+            }
+        }
+        if (migrated) {
+            markLocalDbModified()
+        }
+        clearPendingCloudAccountSync()
+        val syncResult = syncWithFirebaseCloud(dao)
+        Pair(true, syncResult)
     }
 
     suspend fun loginUserCloud(userOrEmail: String, pass: String): Boolean = withContext(Dispatchers.IO) {
@@ -1306,7 +1530,19 @@ class GoogleDriveSyncManager(private val context: Context) {
     }
 
     fun hasRegisteredAccount(): Boolean {
-        return getGlobalAccounts().isNotEmpty() || !prefs.getString("username", "").isNullOrBlank()
+        val hasRealAccount = getGlobalAccounts().any {
+            !it.email.equals("admin@cashbook.com", ignoreCase = true) &&
+                !it.email.endsWith(".local", ignoreCase = true) &&
+                !it.username.equals("offline_user", ignoreCase = true)
+        }
+        if (hasRealAccount) return true
+        val savedUser = (prefs.getString("username", "") ?: "").trim().lowercase()
+        val savedEmail = (prefs.getString("user_email", "") ?: "").trim().lowercase()
+        return savedUser.isNotBlank() &&
+            savedUser != "offline_user" &&
+            savedUser != "admin" &&
+            savedUser != "superadmin" &&
+            !savedEmail.endsWith(".local")
     }
 
     fun isUserLoggedIn(): Boolean {
@@ -1460,6 +1696,7 @@ class GoogleDriveSyncManager(private val context: Context) {
 
     fun logoutUser() {
         clearGoogleAuth()
+        clearPendingCloudAccountSync()
         prefs.edit()
             .putBoolean("is_user_logged_in", false)
             .putBoolean("is_super_admin", false)
@@ -4230,6 +4467,20 @@ class GoogleDriveSyncManager(private val context: Context) {
     suspend fun syncWithFirebaseCloud(dao: LedgerDao): String = withContext(Dispatchers.IO) {
         if (!isRealCloudAccount()) {
             return@withContext "Offline Local Mode — Saved in local SQLite database"
+        }
+        if (hasPendingCloudAccountSync()) {
+            val status = getPendingCloudAccountStatus()
+            if (status == "CONFLICT_NEEDS_LOGIN") {
+                return@withContext "🟠 Cloud Account Exists — Sign In in Sync Center to link & upload offline data"
+            }
+            val (resolved, resMsg) = syncPendingCloudAccountIfNeeded(dao)
+            if (!resolved) {
+                return@withContext when (resMsg) {
+                    "CONFLICT_NEEDS_LOGIN" -> "🟠 Cloud Account Exists — Sign In in Sync Center to link & upload offline data"
+                    "OFFLINE" -> "🔴 Offline Mode — Will create Cloud Account & sync when online"
+                    else -> "🟡 Pending Cloud Account Sync: $resMsg"
+                }
+            }
         }
         var lastHttpError: String? = null
         try {

@@ -864,30 +864,35 @@ fun CashbookStartupSplashScreen(statusText: String) {
     }
 
     val logoScale by animateFloatAsState(
-        targetValue = if (started) 1f else 0.72f,
+        targetValue = if (started) 1f else 0.78f,
         animationSpec = spring(
-            dampingRatio = 0.62f,
+            dampingRatio = 0.65f,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "splash_logo_scale"
     )
     val contentAlpha by animateFloatAsState(
         targetValue = if (started) 1f else 0f,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "splash_content_alpha"
     )
+    val titleOffsetY by animateFloatAsState(
+        targetValue = if (started) 0f else 18f,
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        label = "splash_title_offset"
+    )
     val progressValue by animateFloatAsState(
-        targetValue = if (started) 1f else 0.08f,
-        animationSpec = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+        targetValue = if (started) 1f else 0.12f,
+        animationSpec = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
         label = "splash_progress"
     )
 
     val infiniteTransition = rememberInfiniteTransition(label = "splash_pulse_transition")
     val pulseRadius by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.12f,
+        initialValue = 0.94f,
+        targetValue = 1.10f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "splash_ring_pulse"
@@ -896,10 +901,19 @@ fun CashbookStartupSplashScreen(statusText: String) {
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = LinearEasing),
+            animation = tween(durationMillis = 4600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "splash_orbit_angle"
+    )
+    val sheenOffset by infiniteTransition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "splash_sheen"
     )
 
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -911,44 +925,65 @@ fun CashbookStartupSplashScreen(statusText: String) {
                 Brush.verticalGradient(
                     colors = listOf(
                         Color(0xFFF0FDF4),
-                        Color(0xFFF8FAFC),
-                        Color(0xFFEFF6FF)
+                        Color(0xFFF7FEFA),
+                        Color(0xFFFFFFFF)
                     )
                 )
             )
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("startup_splash_screen")
     ) {
-        // Subtle ambient fintech rings & orbiting accent dot
+        // Soft radial studio aura + concentric fintech orbit rings
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height * 0.40f)
-            val baseRadius = size.minDimension * 0.24f
+            val baseRadius = size.minDimension * 0.25f
 
             drawCircle(
-                color = GreenIn.copy(alpha = 0.07f),
-                radius = baseRadius * 1.65f * pulseRadius,
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        GreenIn.copy(alpha = 0.14f),
+                        GreenIn.copy(alpha = 0.04f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = baseRadius * 2.15f
+                ),
+                radius = baseRadius * 2.15f,
                 center = center
             )
             drawCircle(
-                color = primaryColor.copy(alpha = 0.06f),
-                radius = baseRadius * 1.25f * pulseRadius,
+                color = GreenIn.copy(alpha = 0.06f),
+                radius = baseRadius * 1.55f * pulseRadius,
                 center = center
             )
             drawCircle(
-                color = GreenIn.copy(alpha = 0.16f),
+                color = primaryColor.copy(alpha = 0.05f),
+                radius = baseRadius * 1.22f * pulseRadius,
+                center = center
+            )
+            drawCircle(
+                color = GreenIn.copy(alpha = 0.18f),
                 radius = baseRadius,
                 center = center,
-                style = Stroke(width = 2.dp.toPx())
+                style = Stroke(width = 1.8.dp.toPx())
             )
-            val rad = Math.toRadians(orbitAngle.toDouble())
-            val orbitDot = Offset(
-                x = center.x + (baseRadius * cos(rad)).toFloat(),
-                y = center.y + (baseRadius * sin(rad)).toFloat()
-            )
+            val rad1 = Math.toRadians(orbitAngle.toDouble())
+            val rad2 = Math.toRadians((orbitAngle + 180f).toDouble())
             drawCircle(
                 color = GreenIn,
                 radius = 4.5.dp.toPx(),
-                center = orbitDot
+                center = Offset(
+                    x = center.x + (baseRadius * cos(rad1)).toFloat(),
+                    y = center.y + (baseRadius * sin(rad1)).toFloat()
+                )
+            )
+            drawCircle(
+                color = primaryColor.copy(alpha = 0.7f),
+                radius = 3.2.dp.toPx(),
+                center = Offset(
+                    x = center.x + (baseRadius * 1.22f * cos(rad2)).toFloat(),
+                    y = center.y + (baseRadius * 1.22f * sin(rad2)).toFloat()
+                )
             )
         }
 
@@ -960,15 +995,15 @@ fun CashbookStartupSplashScreen(statusText: String) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top subtle security pill
+            // Top trust badge
             Surface(
-                color = Color.White.copy(alpha = 0.9f),
+                color = Color.White.copy(alpha = 0.94f),
                 shape = RoundedCornerShape(999.dp),
                 border = BorderStroke(1.dp, Color(0xFFDCFCE7)),
-                shadowElevation = 1.dp
+                shadowElevation = 2.dp
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -979,7 +1014,7 @@ fun CashbookStartupSplashScreen(statusText: String) {
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "100% Safe & Encrypted Ledger",
+                        text = "100% Safe • Offline & Cloud Sync",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color(0xFF166534),
                         fontWeight = FontWeight.SemiBold
@@ -989,6 +1024,7 @@ fun CashbookStartupSplashScreen(statusText: String) {
 
             // Centerpiece CashBook Logo + Wordmark
             Column(
+                modifier = Modifier.offset(y = titleOffsetY.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -998,14 +1034,14 @@ fun CashbookStartupSplashScreen(statusText: String) {
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(112.dp)
-                            .shadow(16.dp, RoundedCornerShape(28.dp), ambientColor = GreenIn.copy(alpha = 0.25f))
-                            .clip(RoundedCornerShape(28.dp))
+                            .size(116.dp)
+                            .shadow(18.dp, RoundedCornerShape(30.dp), ambientColor = GreenIn.copy(alpha = 0.28f))
+                            .clip(RoundedCornerShape(30.dp))
                             .background(Color.White)
                             .border(
                                 width = 2.5.dp,
-                                brush = Brush.linearGradient(listOf(GreenIn, primaryColor)),
-                                shape = RoundedCornerShape(28.dp)
+                                brush = Brush.linearGradient(listOf(GreenIn, Color(0xFF059669), primaryColor)),
+                                shape = RoundedCornerShape(30.dp)
                             )
                             .padding(10.dp),
                         contentAlignment = Alignment.Center
@@ -1017,6 +1053,21 @@ fun CashbookStartupSplashScreen(statusText: String) {
                                 .fillMaxSize()
                                 .clip(RoundedCornerShape(20.dp))
                         )
+                        // Subtle light sheen sweep
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val startX = size.width * sheenOffset
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = 0.28f),
+                                        Color.Transparent
+                                    ),
+                                    start = Offset(startX - 40f, 0f),
+                                    end = Offset(startX + 40f, size.height)
+                                )
+                            )
+                        }
                     }
                     Surface(
                         color = GreenIn,
@@ -1044,7 +1095,7 @@ fun CashbookStartupSplashScreen(statusText: String) {
                         text = "Cash Book pro",
                         style = MaterialTheme.typography.headlineMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = (-0.5).sp
+                            letterSpacing = (-0.6).sp
                         ),
                         color = Color(0xFF0F172A)
                     )
@@ -1053,15 +1104,26 @@ fun CashbookStartupSplashScreen(statusText: String) {
                         shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, Color(0xFFBBF7D0))
                     ) {
-                        Text(
-                            text = "SMART BUSINESS CASHBOOK",
+                        Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp
-                            ),
-                            color = GreenIn
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = GreenIn,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "SMART BUSINESS CASHBOOK",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                ),
+                                color = GreenIn
+                            )
+                        }
                     }
                 }
 
@@ -1075,7 +1137,7 @@ fun CashbookStartupSplashScreen(statusText: String) {
                         Icons.Default.Lock to "Private"
                     ).forEach { (icon, label) ->
                         Surface(
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = Color.White.copy(alpha = 0.92f),
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, Color(0xFFE2E8F0))
                         ) {
@@ -1112,7 +1174,7 @@ fun CashbookStartupSplashScreen(statusText: String) {
                     color = Color.White,
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
-                    shadowElevation = 2.dp,
+                    shadowElevation = 3.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -2140,16 +2202,28 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                 }
                             }
 
-                            // Only surface a compact status indicator when offline or in sync error (Sync tab already lives in bottom nav)
+                            // Surface compact status indicator when offline, pending cloud sync, or sync error
                             val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
                             val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
-                            val isSyncError = !isOnline || syncStatus.contains("Error", ignoreCase = true) || syncStatus.contains("Failed", ignoreCase = true) || syncStatus.contains("403") || syncStatus.contains("401") || syncStatus.contains("400") || syncStatus.contains("500") || syncStatus.contains("Disconnected", ignoreCase = true)
+                            val pendingCloudStatus by viewModel.pendingCloudAccountStatus.collectAsStateWithLifecycle()
+                            val isPendingCloud = pendingCloudStatus.isNotBlank()
+                            val isSyncError = !isOnline || isPendingCloud || syncStatus.contains("Error", ignoreCase = true) || syncStatus.contains("Failed", ignoreCase = true) || syncStatus.contains("403") || syncStatus.contains("401") || syncStatus.contains("400") || syncStatus.contains("500") || syncStatus.contains("Disconnected", ignoreCase = true)
 
                             if (isSyncError) {
+                                val chipContainer = when {
+                                    isPendingCloud && isOnline -> Color(0xFFFEF3C7)
+                                    !isOnline -> Color(0xFFFFFBEB)
+                                    else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                                }
+                                val chipContent = when {
+                                    isPendingCloud && isOnline -> Color(0xFFB45309)
+                                    !isOnline -> Color(0xFFD97706)
+                                    else -> MaterialTheme.colorScheme.error
+                                }
                                 Surface(
                                     onClick = { viewModel.setScreen(Screen.SYNC_CENTER) },
                                     shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                    color = chipContainer,
                                     modifier = Modifier
                                         .padding(end = 4.dp)
                                         .testTag("top_bar_sync_indicator")
@@ -2160,16 +2234,21 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.CloudOff,
-                                            contentDescription = "Offline or Sync Issue",
-                                            tint = MaterialTheme.colorScheme.error,
+                                            imageVector = if (!isOnline) Icons.Default.CloudOff else Icons.Default.CloudSync,
+                                            contentDescription = "Offline or Sync Status",
+                                            tint = chipContent,
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Text(
-                                            text = if (!isOnline) "Offline" else "Sync",
+                                            text = when {
+                                                !isOnline -> "Offline"
+                                                pendingCloudStatus == "CONFLICT_NEEDS_LOGIN" -> "Link Account"
+                                                isPendingCloud -> "Sync Pending"
+                                                else -> "Sync"
+                                            },
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.error,
+                                            color = chipContent,
                                             maxLines = 1
                                         )
                                     }
@@ -14775,9 +14854,12 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                         Text("Cloud Sync Connection & Status", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                         
                         val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+                        val pendingCloudStatus by viewModel.pendingCloudAccountStatus.collectAsStateWithLifecycle()
                         val isRealCloudAccount = viewModel.syncManager.isRealCloudAccount()
+                        val isPendingCreate = pendingCloudStatus == "PENDING_CREATE"
+                        val isPendingConflict = pendingCloudStatus == "CONFLICT_NEEDS_LOGIN"
                         val isSyncError = !isOnline || syncStatus.contains("Error", ignoreCase = true) || syncStatus.contains("Failed", ignoreCase = true) || syncStatus.contains("403") || syncStatus.contains("401") || syncStatus.contains("400") || syncStatus.contains("500") || syncStatus.contains("Forbidden", ignoreCase = true) || syncStatus.contains("Disconnected", ignoreCase = true)
-                        val isRealSyncSuccess = isOnline && isRealCloudAccount && !isSyncError && (syncStatus.contains("Synced", ignoreCase = true) || syncStatus.contains("Restored", ignoreCase = true) || syncStatus.contains("Success", ignoreCase = true) || syncStatus.contains("Connected", ignoreCase = true) || syncStatus.contains("Vault", ignoreCase = true) || syncStatus.contains("Active", ignoreCase = true) || syncStatus.contains("Ready", ignoreCase = true))
+                        val isRealSyncSuccess = isOnline && isRealCloudAccount && pendingCloudStatus.isBlank() && !isSyncError && (syncStatus.contains("Synced", ignoreCase = true) || syncStatus.contains("Restored", ignoreCase = true) || syncStatus.contains("Success", ignoreCase = true) || syncStatus.contains("Connected", ignoreCase = true) || syncStatus.contains("Vault", ignoreCase = true) || syncStatus.contains("Active", ignoreCase = true) || syncStatus.contains("Ready", ignoreCase = true))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -14786,8 +14868,25 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                         ) {
                             Text("Cloud Status:")
                             Text(
-                                text = if (!isOnline) "🔴 Disconnected (Offline Mode)" else if (!isRealCloudAccount) "⚪ Offline Local Account (Local DB Only)" else if (isRealSyncSuccess) "🟢 Connected & Synced" else if (isSyncError) "🔴 Sync Error / Access Restriction" else "🟡 Account Active (Pending Sync)",
-                                color = if (!isOnline) MaterialTheme.colorScheme.error else if (!isRealCloudAccount) Color.Gray else if (isRealSyncSuccess) GreenIn else if (isSyncError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                text = when {
+                                    !isOnline && isRealCloudAccount -> "🟡 Offline (Auto-Sync When Online)"
+                                    !isOnline -> "🔴 Disconnected (Offline Mode)"
+                                    isPendingConflict -> "🟠 Account Exists (Verify to Link)"
+                                    isPendingCreate -> "🟡 Creating & Syncing Cloud Account"
+                                    !isRealCloudAccount -> "⚪ Local Session (Connect Cloud)"
+                                    isRealSyncSuccess -> "🟢 Connected & Synced"
+                                    isSyncError -> "🔴 Sync Error / Access Restriction"
+                                    else -> "🟡 Account Active (Pending Sync)"
+                                },
+                                color = when {
+                                    !isOnline && isRealCloudAccount -> Color(0xFFD97706)
+                                    !isOnline -> MaterialTheme.colorScheme.error
+                                    isPendingConflict || isPendingCreate -> Color(0xFFD97706)
+                                    !isRealCloudAccount -> Color.Gray
+                                    isRealSyncSuccess -> GreenIn
+                                    isSyncError -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -14806,7 +14905,11 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = if (isRealCloudAccount) rawCloudAccount else "$rawCloudAccount (Local Account)",
+                                    text = when {
+                                        !isRealCloudAccount -> "$rawCloudAccount (Local Account)"
+                                        pendingCloudStatus.isNotBlank() -> "$rawCloudAccount (Offline Setup)"
+                                        else -> rawCloudAccount
+                                    },
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 if (email.isNotBlank() && !email.endsWith(".local", ignoreCase = true)) {
@@ -14832,10 +14935,25 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                         ) {
                             Text("Last Sync Output:")
                             Text(
-                                text = if (!isOnline) "Device is offline. Data saved in local SQLite database." else if (!isRealCloudAccount) "Running in local offline mode. Saved in SQLite DB." else syncStatus,
+                                text = when {
+                                    !isOnline && isRealCloudAccount -> "Saved locally. Cloud account & business will sync automatically when online."
+                                    !isOnline -> "Device is offline. Data saved in local SQLite database."
+                                    isPendingConflict -> "This email already has a Cloud Account. Sign In below to verify password & upload your offline business."
+                                    isPendingCreate -> "Ready to create your Cloud Account & upload offline data."
+                                    !isRealCloudAccount -> "Connect a Cloud Account below to upload & sync your local businesses."
+                                    else -> syncStatus
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (!isOnline) MaterialTheme.colorScheme.error else if (!isRealCloudAccount) Color.Gray else if (isRealSyncSuccess) GreenIn else if (isSyncError) MaterialTheme.colorScheme.error else Color.Gray,
+                                color = when {
+                                    !isOnline && isRealCloudAccount -> Color(0xFFB45309)
+                                    !isOnline -> MaterialTheme.colorScheme.error
+                                    isPendingConflict || isPendingCreate -> Color(0xFFB45309)
+                                    !isRealCloudAccount -> Color.Gray
+                                    isRealSyncSuccess -> GreenIn
+                                    isSyncError -> MaterialTheme.colorScheme.error
+                                    else -> Color.Gray
+                                },
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -14861,7 +14979,11 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                         ) {
                             Button(
                                 onClick = {
-                                    if (!isRealCloudAccount) {
+                                    if (!isRealCloudAccount || isPendingConflict) {
+                                        if (email.isNotBlank() && !email.endsWith(".local", ignoreCase = true)) {
+                                            authEmailInput = email
+                                        }
+                                        isRegisterMode = !isRealCloudAccount && !isPendingConflict
                                         showAccountAuthDialog = true
                                     } else {
                                         viewModel.verifyRealCloudConnection { online, msg ->
@@ -14883,15 +15005,25 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                 if (isSyncing) {
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 } else {
-                                    Icon(if (isRealCloudAccount) Icons.Default.CloudSync else Icons.Default.CloudUpload, contentDescription = null)
+                                    Icon(if (isRealCloudAccount && !isPendingConflict) Icons.Default.CloudSync else Icons.Default.CloudUpload, contentDescription = null)
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isRealCloudAccount) "Verify & Sync Cloud" else "Connect Real Cloud Account")
+                                    Text(
+                                        when {
+                                            isPendingConflict -> "Sign In & Link Account"
+                                            isPendingCreate -> "Create & Sync Cloud Account"
+                                            isRealCloudAccount -> "Verify & Sync Cloud"
+                                            else -> "Create / Connect Cloud Account"
+                                        }
+                                    )
                                 }
                             }
 
                             if (!isRealCloudAccount) {
                                 OutlinedButton(
-                                    onClick = { showAccountAuthDialog = true },
+                                    onClick = {
+                                        isRegisterMode = false
+                                        showAccountAuthDialog = true
+                                    },
                                     modifier = Modifier.weight(0.9f),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
@@ -15748,10 +15880,16 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                     pass = cleanPass
                                 )
                                 if (registered) {
+                                    viewModel.migrateOfflineBusinessesToCloudEmail(cleanUserOrEmail)
                                     viewModel.updateAuthState()
                                     authStateVersion++
                                     viewModel.triggerCloudSync()
-                                    Toast.makeText(context, "Cloud Account Connected! Merging local data to Firebase...", Toast.LENGTH_LONG).show()
+                                    val toastText = if (msg == "OFFLINE_SAVED_PENDING_CLOUD") {
+                                        "Saved offline! Will create Cloud Account & sync when online."
+                                    } else {
+                                        "Cloud Account Connected! Merging local data to Firebase..."
+                                    }
+                                    Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
                                     showAccountAuthDialog = false
                                 } else {
                                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
@@ -15760,15 +15898,13 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                     }
                                 }
                             } else {
-                                val loggedIn = syncManager.loginUserCloud(cleanUserOrEmail, cleanPass)
+                                val (loggedIn, linkMsg) = viewModel.linkPendingCloudAccount(cleanUserOrEmail, cleanPass)
                                 if (loggedIn) {
-                                    viewModel.updateAuthState()
                                     authStateVersion++
-                                    viewModel.triggerCloudSync()
                                     Toast.makeText(context, "Cloud Connected! Merging local cashbooks to Firebase...", Toast.LENGTH_LONG).show()
                                     showAccountAuthDialog = false
                                 } else {
-                                    Toast.makeText(context, "Invalid credentials. Please check email or password.", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, linkMsg, Toast.LENGTH_LONG).show()
                                 }
                             }
                         }
@@ -17066,7 +17202,7 @@ fun OnboardingSetupScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val syncManager = viewModel.syncManager
-    val hasRegisteredAccount = syncManager.hasRegisteredAccount()
+    val hasRegisteredAccount = remember { syncManager.hasRegisteredAccount() }
 
     // Mode: "login", "signup", or "forgot"
     var authMode by remember { mutableStateOf(if (hasRegisteredAccount) "login" else "signup") }
@@ -17186,53 +17322,39 @@ fun OnboardingSetupScreen(
             val isSuperAdmin by viewModel.isSuperAdmin.collectAsStateWithLifecycle()
 
             if (!isOnline) {
-                // --- OFFLINE DETECTED CARD ---
+                // --- OFFLINE MODE BANNER (Allows full custom Business Name, Name, Email & Password setup locally!) ---
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF2F2)),
-                    border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
-                    shape = RoundedCornerShape(16.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFBEB)),
+                    border = BorderStroke(1.dp, Color(0xFFFCD34D)),
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Default.CloudOff, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(48.dp))
-                        Text(
-                            "No Internet Connection",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF991B1B)
-                            ),
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            "App detected offline status. Cloud Sign In and Cloud Sync require an active internet connection. You can continue working offline using the local database.",
-                            style = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFF7F1D1D)),
-                            textAlign = TextAlign.Center
-                        )
-                        Button(
-                            onClick = {
-                                val name = "Offline User"
-                                val email = "offline@cashbook.local"
-                                val un = "offline_user"
-                                val pw = "offline123"
-                                syncManager.registerUser(name, email, un, pw)
-                                viewModel.registerCustomUser(name, email, un, pw)
-                                if (viewModel.businesses.value.isEmpty()) {
-                                    viewModel.createBusinessAndBook("Offline Business", "")
-                                }
-                                authStateVersion++
-                                Toast.makeText(context, "Operating in 100% Offline Local DB Mode.", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                            shape = RoundedCornerShape(10.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFFFEF3C7)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.CloudOff, contentDescription = null, tint = Color.White)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Continue Offline (100% Local DB)", color = Color.White, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.CloudOff, contentDescription = "Offline Mode", tint = Color(0xFFD97706))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Offline Mode — Custom Business & Account",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF92400E)
+                                )
+                            )
+                            Text(
+                                "Add your own Name, Email & Business Name to work offline right now. Your Cloud Account & entries sync automatically when online.",
+                                style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF78350F))
+                            )
                         }
                     }
                 }
@@ -17365,8 +17487,9 @@ fun OnboardingSetupScreen(
                         }
                     }
                 }
+            }
 
-                // --- ONLINE MODE: 2 TABS (Sign In | Sign Up) ---
+                // --- 2 TABS (Sign In | Sign Up) AVAILABLE BOTH ONLINE AND OFFLINE ---
                 if (!isUserSignedIn && authMode != "forgot") {
                     Row(
                         modifier = Modifier
@@ -17421,10 +17544,12 @@ fun OnboardingSetupScreen(
                 var quickBookName by remember { mutableStateOf("") }
                 var showEmptyJoinDialog by remember { mutableStateOf(false) }
 
-                // Auto-sync cloud data once when entering signed-in empty workspace state
-                LaunchedEffect(Unit) {
+                // Auto-sync cloud data once when entering signed-in empty workspace state while online
+                LaunchedEffect(isOnline) {
                     viewModel.isSuperAdmin.value = syncManager.isSuperAdminLoggedIn()
-                    viewModel.triggerCloudSync()
+                    if (isOnline) {
+                        viewModel.triggerCloudSync()
+                    }
                 }
 
                 Card(
@@ -17440,7 +17565,7 @@ fun OnboardingSetupScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        if (isSyncingNow) {
+                        if (isOnline && isSyncingNow) {
                             LinearProgressIndicator(
                                 color = GreenIn,
                                 modifier = Modifier
@@ -17458,7 +17583,7 @@ fun OnboardingSetupScreen(
                         }
                         Icon(Icons.Default.Storefront, contentDescription = null, tint = GreenIn, modifier = Modifier.size(44.dp))
                         Text(
-                            text = "Create or Join a Business",
+                            text = if (isOnline) "Create or Join a Business" else "Create Your Business Offline",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF0F172A)
@@ -17473,8 +17598,8 @@ fun OnboardingSetupScreen(
                             OutlinedTextField(
                                 value = quickBizName,
                                 onValueChange = { quickBizName = it },
-                                label = { Text("New Business Name") },
-                                placeholder = { Text("e.g. Main Shop or Personal") },
+                                label = { Text("Your Business / Shop Name *") },
+                                placeholder = { Text("e.g. Al-Madina Traders") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -17488,8 +17613,12 @@ fun OnboardingSetupScreen(
                             )
                             Button(
                                 onClick = {
-                                    val name = quickBizName.trim().ifBlank { "Main Business" }
-                                    viewModel.createBusinessAndBook(name, quickBookName.trim())
+                                    val name = quickBizName.trim()
+                                    if (name.isBlank()) {
+                                        Toast.makeText(context, "Please enter your Business Name.", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        viewModel.createBusinessAndBook(name, quickBookName.trim())
+                                    }
                                 },
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
@@ -17497,27 +17626,31 @@ fun OnboardingSetupScreen(
                             ) {
                                 Text("Create & Open Business", color = Color.White, fontWeight = FontWeight.Bold)
                             }
-                            OutlinedButton(
-                                onClick = { showEmptyJoinDialog = true },
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("onboarding_join_invite_btn"),
-                                border = BorderStroke(1.dp, GreenIn),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Icon(Icons.Default.GroupAdd, contentDescription = null, tint = GreenIn)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Have an Invite Code? Join Business", color = GreenIn, fontWeight = FontWeight.Bold)
+                            if (isOnline) {
+                                OutlinedButton(
+                                    onClick = { showEmptyJoinDialog = true },
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("onboarding_join_invite_btn"),
+                                    border = BorderStroke(1.dp, GreenIn),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.GroupAdd, contentDescription = null, tint = GreenIn)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Have an Invite Code? Join Business", color = GreenIn, fontWeight = FontWeight.Bold)
+                                }
                             }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = { viewModel.triggerCloudSync() },
-                                enabled = !isSyncingNow,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text(if (isSyncingNow) "Syncing..." else "Retry Sync")
+                            if (isOnline) {
+                                OutlinedButton(
+                                    onClick = { viewModel.triggerCloudSync() },
+                                    enabled = !isSyncingNow,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(if (isSyncingNow) "Syncing..." else "Retry Sync")
+                                }
                             }
                             OutlinedButton(
                                 onClick = { viewModel.logoutUser() },
@@ -17630,11 +17763,14 @@ fun OnboardingSetupScreen(
                                 } else {
                                     isSigningIn = true
                                     coroutineScope.launch {
-                                        val success = viewModel.loginSuperAdminCloud(u, p)
+                                        val (success, loginMsg) = viewModel.loginSmart(u, p)
                                         if (success) {
                                             isSigningIn = false
                                             authStateVersion++
-                                            Toast.makeText(context, "Welcome back! Restoring and syncing cloud data...", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, loginMsg, Toast.LENGTH_SHORT).show()
+                                        } else if (loginMsg != "CLOUD_LOGIN_FAILED") {
+                                            isSigningIn = false
+                                            Toast.makeText(context, loginMsg, Toast.LENGTH_LONG).show()
                                         } else {
                                             val emailExists = viewModel.checkEmailExistsCloud(u)
                                             if (emailExists) {
@@ -17693,7 +17829,11 @@ fun OnboardingSetupScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "🤝 Invited to a team? Sign In with your invited email & password (or tap Sign Up if new) — your shared business connects automatically.",
+                                text = if (isOnline) {
+                                    "🤝 Invited to a team? Sign In with your invited email & password (or tap Sign Up if new) — your shared business connects automatically."
+                                } else {
+                                    "New offline user? Tap Sign Up above to enter your own Name, Email & Business Name — no generic Offline Business is ever created."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF166534),
                                 modifier = Modifier.padding(10.dp)
@@ -17708,7 +17848,7 @@ fun OnboardingSetupScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "Create Account or Join Team",
+                        text = if (isOnline) "Create Account or Join Team" else "Create Business & Account Offline",
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF0F172A)
@@ -17716,7 +17856,11 @@ fun OnboardingSetupScreen(
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "New staff: enter your invited email & choose your own password.",
+                        text = if (isOnline) {
+                            "New staff: enter your invited email & choose your own password."
+                        } else {
+                            "Enter your Name, Email, Business Name & Password. Your account & data will sync when online."
+                        },
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = Color(0xFF64748B)
                         ),
@@ -17724,7 +17868,8 @@ fun OnboardingSetupScreen(
                     )
                 }
 
-                // Team Invite Code Optional Lookup Card
+                // Team Invite Code Optional Lookup Card (Online Only)
+                if (isOnline) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFF0FDF4)),
@@ -17807,6 +17952,7 @@ fun OnboardingSetupScreen(
                             )
                         }
                     }
+                }
                 }
 
                 // Card: User Account Details
@@ -17965,16 +18111,16 @@ fun OnboardingSetupScreen(
                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
                         )
 
-                        if (verifiedSignupInvite == null && pendingEmailInvites.isEmpty() && inviteCodeInput.isBlank()) {
+                        if (!isOnline || (verifiedSignupInvite == null && pendingEmailInvites.isEmpty() && inviteCodeInput.isBlank())) {
                             HorizontalDivider(color = Color(0xFFE2E8F0))
                             OutlinedTextField(
                                 value = businessName,
                                 onValueChange = { businessName = it },
-                                label = { Text("Business / Shop Name (Optional)") },
-                                placeholder = { Text("e.g. Apex Traders") },
+                                label = { Text(if (!isOnline) "Business / Shop Name *" else "Business / Shop Name") },
+                                placeholder = { Text("e.g. Al-Madina Traders") },
                                 leadingIcon = { Icon(Icons.Default.Storefront, contentDescription = null, tint = GreenIn) },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag("signup_business_name_input"),
                                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
                             )
                             OutlinedTextField(
@@ -17984,7 +18130,7 @@ fun OnboardingSetupScreen(
                                 placeholder = { Text("e.g. Daily Sales (leave blank to add later)") },
                                 leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null, tint = GreenIn) },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().testTag("signup_book_name_input"),
                                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
                             )
                         }
@@ -17996,6 +18142,7 @@ fun OnboardingSetupScreen(
                         val email = userEmail.trim()
                         val name = fullName.trim()
                         val pw = userPassword.trim()
+                        val biz = businessName.trim()
                         val un = username.trim().ifBlank {
                             if (email.contains("@")) email.substringBefore("@")
                             else if (name.isNotBlank()) name.replace(" ", "").lowercase()
@@ -18004,6 +18151,8 @@ fun OnboardingSetupScreen(
 
                         if (email.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
                             Toast.makeText(context, "Please enter a valid Email Address (e.g., rbmengal@live.com).", Toast.LENGTH_SHORT).show()
+                        } else if (!isOnline && biz.isBlank()) {
+                            Toast.makeText(context, "Please enter your Business / Shop Name.", Toast.LENGTH_SHORT).show()
                         } else if (pw.length < 6) {
                             Toast.makeText(context, "Password must be at least 6 characters long.", Toast.LENGTH_SHORT).show()
                         } else {
@@ -18014,8 +18163,8 @@ fun OnboardingSetupScreen(
                                     email = email,
                                     username = un,
                                     pass = pw,
-                                    inviteCode = inviteCodeInput.trim(),
-                                    defaultBusinessName = businessName,
+                                    inviteCode = if (isOnline) inviteCodeInput.trim() else "",
+                                    defaultBusinessName = biz,
                                     defaultBookName = bookName
                                 )
                                 isSubmittingSignUp = false
@@ -18041,7 +18190,11 @@ fun OnboardingSetupScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                     }
                     Text(
-                        text = if (verifiedSignupInvite != null || pendingEmailInvites.isNotEmpty()) "Create Account & Join Business" else "Create Cloud Account & Continue",
+                        text = when {
+                            !isOnline -> "Start Business Offline (Sync Later)"
+                            verifiedSignupInvite != null || pendingEmailInvites.isNotEmpty() -> "Create Account & Join Business"
+                            else -> "Create Cloud Account & Continue"
+                        },
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             color = Color.White
@@ -18302,7 +18455,6 @@ fun OnboardingSetupScreen(
             }
         }
     }
-}
 }
 
 @Composable
@@ -22967,6 +23119,7 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
     var profileAuthVersion by remember { mutableStateOf(0) }
     val isUserSignedIn = remember(profileAuthVersion) { syncManager.isUserSignedIn() }
     val isRealCloudAccount = syncManager.isRealCloudAccount()
+    val pendingCloudStatus by viewModel.pendingCloudAccountStatus.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val userEmail = remember(profileAuthVersion) { syncManager.getEmail() }
     val userName = remember(profileAuthVersion) { syncManager.getName() }
@@ -22997,7 +23150,7 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                     modifier = Modifier
                         .size(64.dp)
                         .clip(CircleShape)
-                        .background(if (isRealCloudAccount && isOnline) GreenIn else MaterialTheme.colorScheme.primary),
+                        .background(if (isRealCloudAccount && isOnline && pendingCloudStatus.isBlank()) GreenIn else MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -23020,7 +23173,11 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                     ) {
                         val shownProfileEmail = if (revealProfileEmails) userEmail else maskEmail(userEmail)
                         Text(
-                            text = if (isRealCloudAccount) shownProfileEmail else "$shownProfileEmail (Local Offline Account)",
+                            text = when {
+                                isRealCloudAccount && pendingCloudStatus.isBlank() -> shownProfileEmail
+                                isRealCloudAccount -> "$shownProfileEmail (Pending Cloud Sync)"
+                                else -> "$shownProfileEmail (Local Offline Account)"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -23047,11 +23204,11 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isRealCloudAccount && isOnline) GreenIn.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                    containerColor = if (isRealCloudAccount && isOnline && pendingCloudStatus.isBlank()) GreenIn.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                 ),
                 border = androidx.compose.foundation.BorderStroke(
                     1.dp,
-                    if (isRealCloudAccount && isOnline) GreenIn.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                    if (isRealCloudAccount && isOnline && pendingCloudStatus.isBlank()) GreenIn.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
                 ),
                 shape = RoundedCornerShape(16.dp)
             ) {
@@ -23066,9 +23223,9 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(
-                                imageVector = if (!isOnline) Icons.Default.CloudOff else if (isRealCloudAccount) Icons.Default.VerifiedUser else Icons.Default.OfflinePin,
+                                imageVector = if (!isOnline) Icons.Default.CloudOff else if (isRealCloudAccount && pendingCloudStatus.isBlank()) Icons.Default.VerifiedUser else Icons.Default.OfflinePin,
                                 contentDescription = null,
-                                tint = if (!isOnline) MaterialTheme.colorScheme.error else if (isRealCloudAccount) GreenIn else MaterialTheme.colorScheme.primary
+                                tint = if (!isOnline) MaterialTheme.colorScheme.error else if (isRealCloudAccount && pendingCloudStatus.isBlank()) GreenIn else Color(0xFFD97706)
                             )
                             Text(
                                 text = "Account & Cloud Sync State",
@@ -23078,11 +23235,22 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                         }
 
                         Surface(
-                            color = if (!isOnline) MaterialTheme.colorScheme.error else if (isRealCloudAccount) GreenIn else Color(0xFF64748B),
+                            color = when {
+                                !isOnline -> MaterialTheme.colorScheme.error
+                                pendingCloudStatus.isNotBlank() -> Color(0xFFD97706)
+                                isRealCloudAccount -> GreenIn
+                                else -> Color(0xFF64748B)
+                            },
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
-                                text = if (!isOnline) "OFFLINE" else if (isRealCloudAccount) "ONLINE CLOUD" else "LOCAL OFFLINE",
+                                text = when {
+                                    !isOnline -> "OFFLINE"
+                                    pendingCloudStatus == "CONFLICT_NEEDS_LOGIN" -> "LINK NEEDED"
+                                    pendingCloudStatus.isNotBlank() -> "PENDING SYNC"
+                                    isRealCloudAccount -> "ONLINE CLOUD"
+                                    else -> "LOCAL OFFLINE"
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -23097,7 +23265,11 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Your cashbook entries and reports automatically sync to your secure cloud account.",
+                            text = when {
+                                pendingCloudStatus == "CONFLICT_NEEDS_LOGIN" -> "An account with this email already exists on Cloud. Open Sync Center to verify your password & upload your offline business."
+                                pendingCloudStatus.isNotBlank() -> "Created offline — your business & entries will create your Cloud Account & sync automatically once internet is available."
+                                else -> "Your cashbook entries and reports automatically sync to your secure cloud account."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -23121,16 +23293,24 @@ fun ProfileScreen(viewModel: LedgerViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (!isUserSignedIn) {
+                        if (!isUserSignedIn || pendingCloudStatus.isNotBlank()) {
                             Button(
-                                onClick = { viewModel.setScreen(Screen.SYNC_CENTER) },
+                                onClick = {
+                                    if (isOnline && pendingCloudStatus == "PENDING_CREATE") {
+                                        viewModel.triggerCloudSync()
+                                    }
+                                    viewModel.setScreen(Screen.SYNC_CENTER)
+                                },
                                 modifier = Modifier.weight(1f),
                                 colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Icon(Icons.Default.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Connect Cloud Account", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = if (pendingCloudStatus.isNotBlank()) "Sync & Create Cloud Account" else "Connect Cloud Account",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
 
