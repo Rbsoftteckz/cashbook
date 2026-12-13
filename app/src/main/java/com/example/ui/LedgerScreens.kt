@@ -16734,7 +16734,11 @@ fun AppSecureLockScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "To recover or reset your PIN, please answer your security question or contact customer support directly.",
+                        text = if (isBiometricEnabled && biometricSupported) {
+                            "To recover or reset your PIN, answer your security question below or unlock using your fingerprint."
+                        } else {
+                            "To recover or reset your PIN, please answer your security question below."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF475569)
                     )
@@ -16803,66 +16807,6 @@ fun AppSecureLockScreen(
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text("Verify & Reset PIN")
-                            }
-                        }
-                    }
-                    
-                    // Support Contact Section
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFE2E8F0))
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Customer Support Assistance:",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFF1E293B)
-                            )
-                            
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                // Call/WhatsApp Support Button
-                                Button(
-                                    onClick = {
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            data = android.net.Uri.parse("https://wa.me/923337998373?text=Hello%20Support%20I%20forgot%20my%20Cashbook%20Pro%20passcode")
-                                        }
-                                        context.startActivity(intent)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("WhatsApp", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                                
-                                // Email Support Button
-                                Button(
-                                    onClick = {
-                                        val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                            data = android.net.Uri.parse("mailto:rbmengal@live.com")
-                                            putExtra(Intent.EXTRA_SUBJECT, "Forgot Passcode - Cashbook Pro")
-                                            putExtra(Intent.EXTRA_TEXT, "Hello, I forgot my Cashbook Pro passcode. Please help me recover it.")
-                                        }
-                                        try {
-                                            context.startActivity(intent)
-                                        } catch (e: Exception) {
-                                            Toast.makeText(context, "No email client found!", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Email Support", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
                             }
                         }
                     }
@@ -18254,7 +18198,7 @@ fun OnboardingSetupScreen(
                                     otpError = ""
                                 },
                                 label = { Text("Registered Email or Username") },
-                                placeholder = { Text("e.g. rbmengal@live.com") },
+                                placeholder = { Text("e.g. name@example.com") },
                                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = GreenIn) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
@@ -18297,7 +18241,7 @@ fun OnboardingSetupScreen(
                                                 return@launch
                                             }
                                             if (firebaseResult == "NO_VALID_EMAIL") {
-                                                otpError = "This username has no valid email address linked. Enter your full email address or contact Support."
+                                                otpError = "This username has no valid email address linked. Enter your full registered email address."
                                                 return@launch
                                             }
                                             resetDispatchStatus = firebaseResult
@@ -18367,59 +18311,12 @@ fun OnboardingSetupScreen(
                                             isEmailSent -> "Google sent a secure password reset email to $displayTarget. Open the link in your inbox or spam folder to set a new password, then return here to Sign In."
                                             resetDispatchStatus == "RATE_LIMITED" -> "Too many password reset requests were sent recently. Please wait a few minutes and check your inbox or spam folder for $displayTarget."
                                             resetDispatchStatus == "EMAIL_AUTH_DISABLED" -> "To send automatic reset emails via Google, open Firebase Console -> Authentication -> Sign-in method and enable Email/Password."
-                                            else -> "Could not reach Google's automatic email service right now. Check your internet connection and try again, or contact Support below."
+                                            else -> "Could not reach Google's automatic email service right now. Please check your internet connection and try again."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFF334155),
                                         textAlign = TextAlign.Center
                                     )
-                                }
-                            }
-
-                            if (!isEmailSent) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = {
-                                            val waUrl = "https://wa.me/923337998373?text=" +
-                                                SecurityHelper.urlEncode("Hello Support, please help recover access for ${forgotUserOrEmail.trim()}")
-                                            try {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)))
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, "WhatsApp not installed.", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Icon(Icons.Default.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = {
-                                            val intent = Intent(Intent.ACTION_SENDTO).apply {
-                                                data = Uri.parse("mailto:rbmengal@live.com")
-                                                putExtra(Intent.EXTRA_SUBJECT, "Password Recovery - Cashbook Pro")
-                                                putExtra(Intent.EXTRA_TEXT, "Account: ${forgotUserOrEmail.trim()}")
-                                            }
-                                            try {
-                                                context.startActivity(intent)
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, "No email app found.", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Email Support", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
                                 }
                             }
 
