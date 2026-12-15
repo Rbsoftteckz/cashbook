@@ -17151,10 +17151,8 @@ fun OnboardingSetupScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val syncManager = viewModel.syncManager
-    val hasRegisteredAccount = remember { syncManager.hasRegisteredAccount() }
-
-    // Mode: "login", "signup", or "forgot"
-    var authMode by remember { mutableStateOf(if (hasRegisteredAccount) "login" else "signup") }
+    // Mode: "login", "signup", or "forgot" — always open on Sign In by default
+    var authMode by remember { mutableStateOf("login") }
 
     // Sign Up Fields
     var fullName by remember { mutableStateOf("") }
