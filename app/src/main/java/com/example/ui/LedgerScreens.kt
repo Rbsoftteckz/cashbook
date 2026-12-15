@@ -1487,7 +1487,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                 Icon(Icons.Default.SupervisorAccount, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Super Admin Console", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                    Text("Firebase Cloud Database", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                    Text("Cloud Account Database", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
                                 }
                                 Icon(Icons.Default.ArrowForward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                             }
@@ -1668,7 +1668,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                     if (isSuperAdmin) {
                         NavigationDrawerItem(
                             icon = { Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null) },
-                            label = { Text("Firebase Users Inspector (${globalAccounts.size})") },
+                            label = { Text("Cloud Users Inspector (${globalAccounts.size})") },
                             selected = showSuperAdminConsoleMode,
                             colors = NavigationDrawerItemDefaults.colors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -1971,7 +1971,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                 }
                             } else {
                                 IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                    Icon(Icons.Default.Menu, contentDescription = "Open Navigation Drawer")
+                                    Icon(Icons.Rounded.Menu, contentDescription = "Open Navigation Drawer")
                                 }
                             }
                         },
@@ -1979,12 +1979,15 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                             Row(
                                 modifier = Modifier.padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                // Secret 5-Tap on Top Icon (Completely normal appearance, no indicators)
-                                Box(
+                                // Secret 5-Tap on Top Icon (Clean fintech rounded tile)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = GreenIn.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.25f)),
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(34.dp)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null
@@ -2001,15 +2004,16 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                                 bookIconTapCount = 0
                                                 showSuperAdminSecretLoginDialog = true
                                             }
-                                        },
-                                    contentAlignment = Alignment.Center
+                                        }
                                 ) {
-                                    Icon(
-                                        if (isOpenedBookView) Icons.Default.MenuBook else Icons.Default.Storefront,
-                                        contentDescription = "CashBook",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(21.dp)
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            if (isOpenedBookView) Icons.Rounded.MenuBook else Icons.Rounded.AccountBalanceWallet,
+                                            contentDescription = "CashBook",
+                                            tint = GreenIn,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
                                 }
 
                                 if (isOpenedBookView) {
@@ -2260,10 +2264,10 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                 modifier = Modifier.testTag("top_bar_profile_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.AccountCircle,
+                                    imageVector = Icons.Rounded.AccountCircle,
                                     contentDescription = "User Account Profile",
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
+                                    modifier = Modifier.size(26.dp)
                                 )
                             }
                         }
@@ -2296,9 +2300,9 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                             ) {
                                 val navItems = listOf(
                                     Triple(Screen.DASHBOARD, "Home", Triple(Icons.Rounded.Home, Icons.Outlined.Home, "nav_home")),
-                                    Triple(Screen.REPORTS, "Reports", Triple(Icons.Rounded.Assessment, Icons.Outlined.Assessment, "nav_reports")),
-                                    Triple(Screen.MANAGE_WORKSPACE, "Manage", Triple(Icons.Rounded.BusinessCenter, Icons.Outlined.BusinessCenter, "nav_manage")),
-                                    Triple(Screen.SYNC_CENTER, "Sync", Triple(Icons.Rounded.CloudSync, Icons.Outlined.CloudSync, "nav_sync")),
+                                    Triple(Screen.REPORTS, "Reports", Triple(Icons.Rounded.BarChart, Icons.Outlined.BarChart, "nav_reports")),
+                                    Triple(Screen.MANAGE_WORKSPACE, "Manage", Triple(Icons.Rounded.Store, Icons.Outlined.Store, "nav_manage")),
+                                    Triple(Screen.SYNC_CENTER, "Sync", Triple(Icons.Rounded.CloudDone, Icons.Outlined.Cloud, "nav_sync")),
                                     Triple(Screen.SETTINGS, "Settings", Triple(Icons.Rounded.Settings, Icons.Outlined.Settings, "nav_settings"))
                                 )
                                 navItems.forEach { (screen, label, iconTriple) ->
@@ -2446,7 +2450,7 @@ fun LedgerAppScreen(viewModel: LedgerViewModel) {
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 Icon(
-                                                    Icons.Default.Storefront,
+                                                    Icons.Rounded.Store,
                                                     contentDescription = null,
                                                     tint = if (isSelected) GreenIn else MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -3489,16 +3493,17 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                 )
                             } else {
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     color = GreenIn.copy(alpha = 0.12f),
-                                    modifier = Modifier.size(44.dp)
+                                    border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.24f)),
+                                    modifier = Modifier.size(46.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            Icons.Default.Storefront,
+                                            Icons.Rounded.Store,
                                             contentDescription = null,
                                             tint = GreenIn,
-                                            modifier = Modifier.size(22.dp)
+                                            modifier = Modifier.size(23.dp)
                                         )
                                     }
                                 }
@@ -3580,10 +3585,10 @@ fun DashboardScreen(viewModel: LedgerViewModel) {
                                 }
                                 if (!isHomeCombineMode) {
                                     Icon(
-                                        Icons.Default.ChevronRight,
+                                        Icons.Rounded.ChevronRight,
                                         contentDescription = "Open ${biz.name} books",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
@@ -14336,7 +14341,7 @@ fun TeamManagementScreen(viewModel: LedgerViewModel) {
                         ) {
                             if (isPublishingInvite) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GreenIn)
-                                Text("Publishing invite to Firebase Cloud...", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                Text("Publishing invite to Cloud...", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
                             } else if (invitePublishedCloud) {
                                 Icon(Icons.Default.CloudDone, contentDescription = null, tint = GreenIn, modifier = Modifier.size(18.dp))
                                 Text("Cloud Invite Published! Teammate can auto-join with their email or Invite Code.", style = MaterialTheme.typography.bodySmall, color = Color(0xFF166534), fontWeight = FontWeight.SemiBold)
@@ -14765,7 +14770,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                 style = MaterialTheme.typography.titleLarge
             )
             Text(
-                "Real-time Firebase Cloud Sync & Offline Local Database Engine",
+                "Real-time Cloud Sync & Offline Local Storage",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -14874,9 +14879,9 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                     isPendingConflict -> "🟠 Account Exists (Verify to Link)"
                                     isPendingCreate -> "🟡 Creating & Syncing Cloud Account"
                                     !isRealCloudAccount -> "⚪ Local Session (Connect Cloud)"
-                                    isRealSyncSuccess -> "🟢 Connected & Synced"
-                                    isSyncError -> "🔴 Sync Error / Access Restriction"
-                                    else -> "🟡 Account Active (Pending Sync)"
+                                    isRealSyncSuccess -> "🟢 Cloud Connected"
+                                    isSyncError -> "🔴 Sync Error"
+                                    else -> "🟡 Cloud Active (Syncing)"
                                 },
                                 color = when {
                                     !isOnline && isRealCloudAccount -> Color(0xFFD97706)
@@ -14990,10 +14995,10 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                             val nowStr = java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
                                             verificationTimestamp = nowStr
                                             if (online) {
-                                                Toast.makeText(context, "🟢 Real Cloud Connection Confirmed!\n$msg", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, "🟢 Cloud Connected!", Toast.LENGTH_SHORT).show()
                                                 viewModel.triggerCloudSync()
                                             } else {
-                                                Toast.makeText(context, "🔴 Device Disconnected / Network Offline:\n$msg", Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, "🔴 Offline / $msg", Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     }
@@ -15034,7 +15039,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                             } else {
                                 OutlinedButton(
                                     onClick = {
-                                        viewModel.logoutSuperAdmin()
+                                        viewModel.logoutUser()
                                         authStateVersion++
                                         Toast.makeText(context, "Logged out from Cloud Account.", Toast.LENGTH_SHORT).show()
                                     },
@@ -15216,7 +15221,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Auto-Sync with Google Drive", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                                     Text(
-                                        "Automatically syncs cashbook_backup.json to Drive after edits. Turning OFF pauses Drive only — Firebase Cloud stays ON.",
+                                        "Automatically syncs cashbook_backup.json to Drive after edits. Turning OFF pauses Drive only — Cloud Sync stays ON.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -15302,7 +15307,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                             }
                         } else {
                             Text(
-                                "Connect your Google Account to save an automatic private backup (cashbook_backup.json) in Google Drive alongside your Firebase Cloud sync. Your existing Firebase login and local books stay untouched.",
+                                "Connect your Google Account to save an automatic private backup (cashbook_backup.json) in Google Drive alongside your Cloud Sync. Your existing login and local books stay untouched.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -15444,7 +15449,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                         Text(
-                                            "Firebase Cloud Database User Registry",
+                                            "Cloud Account User Registry",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -15465,7 +15470,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                             }
 
                             Text(
-                                "Live Firebase Database query active. Inspect all registered emails, usernames, security hashes, and account details.",
+                                "Live Cloud User Registry active. Inspect registered emails, usernames, and account details.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -15487,7 +15492,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                 OutlinedButton(
                                     onClick = {
                                         viewModel.refreshCloudAccounts {
-                                            Toast.makeText(context, "Refreshed! Found ${it.size} Firebase users.", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Refreshed! Found ${it.size} cloud users.", Toast.LENGTH_SHORT).show()
                                         }
                                     },
                                     shape = RoundedCornerShape(10.dp)
@@ -15507,7 +15512,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                 }
             }
 
-            // Cloud Architecture & Services Info Card
+            // Cloud Backup & Sync Info Card
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -15520,13 +15525,13 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.CloudDone, contentDescription = null, tint = Color(0xFF0284C7), modifier = Modifier.size(22.dp))
-                            Text("Multi-Cloud Network Infrastructure", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, color = Color(0xFF0369A1))
+                            Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = Color(0xFF0284C7), modifier = Modifier.size(22.dp))
+                            Text("Cloud Sync & Backup", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall, color = Color(0xFF0369A1))
                         }
                         Text(
-                            "• Real-Time Synchronized Cloud Ledger Engine with active REST master registry.\n" +
-                            "• Multi-Device Account Persistence across device reinstalls and clear storage.\n" +
-                            "• Automatic Background Sync on transaction edits, cashbook creations, and role updates.",
+                            "• Automatic Cloud Sync across your signed-in devices.\n" +
+                            "• Multi-Device Account Restore after reinstall or device switch.\n" +
+                            "• Background sync when you add entries, books, or team members.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF0284C7)
                         )
@@ -15794,15 +15799,15 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
             onDismissRequest = { showAccountAuthDialog = false },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.CloudSync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text(if (isRegisterMode) "Connect & Sync to Firebase Cloud" else "Cloud Account Sign In")
+                    Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(if (isRegisterMode) "Connect & Sync to Cloud" else "Cloud Account Sign In")
                 }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        if (isRegisterMode) "Register your account to back up and merge all offline cashbooks and entries directly to Firebase Cloud."
-                        else "Enter your credentials to connect and merge your offline cashbooks with Firebase Cloud.",
+                        if (isRegisterMode) "Register your account to back up and merge all offline cashbooks directly to Cloud."
+                        else "Enter your credentials to connect and merge your offline cashbooks with Cloud.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -15887,7 +15892,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                     val toastText = if (msg == "OFFLINE_SAVED_PENDING_CLOUD") {
                                         "Saved offline! Will create Cloud Account & sync when online."
                                     } else {
-                                        "Cloud Account Connected! Merging local data to Firebase..."
+                                        "Cloud Connected! Merging local data..."
                                     }
                                     Toast.makeText(context, toastText, Toast.LENGTH_LONG).show()
                                     showAccountAuthDialog = false
@@ -15901,7 +15906,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                                 val (loggedIn, linkMsg) = viewModel.linkPendingCloudAccount(cleanUserOrEmail, cleanPass)
                                 if (loggedIn) {
                                     authStateVersion++
-                                    Toast.makeText(context, "Cloud Connected! Merging local cashbooks to Firebase...", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, "Cloud Connected! Merging local cashbooks...", Toast.LENGTH_LONG).show()
                                     showAccountAuthDialog = false
                                 } else {
                                     Toast.makeText(context, linkMsg, Toast.LENGTH_LONG).show()
@@ -16011,7 +16016,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
             title = { Text("Turn Off Google Drive?") },
             text = {
                 Text(
-                    "Google Drive sync and backup will be turned off on this device. Your Firebase Cloud Sync, team workspaces, and local database will stay ON and unaffected.",
+                    "Google Drive sync and backup will be turned off on this device. Your Cloud Sync, team workspaces, and local database will stay ON and unaffected.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -16020,7 +16025,7 @@ fun SyncCenterScreen(viewModel: LedgerViewModel) {
                     onClick = {
                         viewModel.disconnectGoogleDrive()
                         showDriveDisconnectConfirmDialog = false
-                        Toast.makeText(context, "Google Drive turned off. Firebase Cloud Sync remains active.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Google Drive turned off. Cloud Sync remains active.", Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -17303,130 +17308,77 @@ fun OnboardingSetupScreen(
                     }
                 }
             } else {
-                // --- ONLINE MODE STATUS HEADER ---
-                var firebasePingStatus by remember { mutableStateOf("Checking Firebase Cloud...") }
-                var isTestingFirebase by remember { mutableStateOf(false) }
-                var showFirebaseSettings by remember { mutableStateOf(false) }
-                var customProjId by remember { mutableStateOf(syncManager.getFirebaseProjectId()) }
-                var customApiKey by remember { mutableStateOf(syncManager.getFirebaseApiKey()) }
+                // --- ONLINE MODE STATUS HEADER (Clean Cloud Connected pill only — no technical Ping/Console copy) ---
+                var cloudConnected by remember { mutableStateOf<Boolean?>(null) }
+                var isCheckingCloud by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
-                    val (ok, msg) = syncManager.pingCloudConnection()
-                    firebasePingStatus = if (ok) "🟢 $msg" else "🔴 $msg"
+                    val (ok, _) = syncManager.pingCloudConnection()
+                    cloudConnected = ok
                 }
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFFEFF6FF)),
-                    border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (cloudConnected == false) Color(0xFFFFFBEB) else Color(0xFFECFDF5)
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (cloudConnected == false) Color(0xFFFCD34D) else GreenIn.copy(alpha = 0.35f)
+                    ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Default.Wifi, contentDescription = null, tint = GreenIn, modifier = Modifier.size(16.dp))
-                                    Text("Internet: Online", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = GreenIn)
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Icon(Icons.Default.CloudQueue, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                    Text(firebasePingStatus, style = MaterialTheme.typography.labelSmall, color = Color(0xFF1E40AF), fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
-                                    onClick = {
-                                        isTestingFirebase = true
-                                        coroutineScope.launch {
-                                            val (ok, msg) = syncManager.pingCloudConnection()
-                                            isTestingFirebase = false
-                                            firebasePingStatus = if (ok) "🟢 $msg" else "🔴 $msg"
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                                ) {
-                                    if (isTestingFirebase) {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Ping", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                                if (isSuperAdmin) {
-                                    IconButton(onClick = { showFirebaseSettings = !showFirebaseSettings }, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Default.Settings, contentDescription = "Firebase Settings", tint = Color(0xFF1E40AF), modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-
-                        if (isSuperAdmin && showFirebaseSettings) {
-                            Divider(color = Color(0xFFBFDBFE))
-                            Text("Custom Firebase Cloud Credentials", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1E40AF))
-                            
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7)),
-                                border = BorderStroke(1.dp, Color(0xFFFDE68A)),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("🎉 Your 'Cashbook' project credentials are configured!", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF15803D))
-                                    Text("Project ID: cashbook-8d579", fontSize = 10.sp, color = Color(0xFF166534))
-                                    Text("Web API Key: AIzaS...6mow", fontSize = 10.sp, color = Color(0xFF166534))
-                                    Text("Tap 'Save & Test Firebase Connection' below to activate!", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color(0xFF15803D))
-                                    
-                                    Row(
-                                        modifier = Modifier.padding(top = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        AssistChip(
-                                            onClick = { 
-                                                customProjId = "cashbook-8d579"
-                                                customApiKey = "AIzaSyAWFiu5dp-5yFykugONMOmN9IgfgKq6mow"
-                                            },
-                                            label = { Text("Reset to cashbook-8d579", fontSize = 10.sp) }
-                                        )
-                                    }
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = customProjId,
-                                onValueChange = { customProjId = it },
-                                label = { Text("Firebase Project ID", fontSize = 11.sp) },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+                            Icon(
+                                imageVector = if (cloudConnected == false) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
+                                contentDescription = null,
+                                tint = if (cloudConnected == false) Color(0xFFD97706) else GreenIn,
+                                modifier = Modifier.size(18.dp)
                             )
-                            OutlinedTextField(
-                                value = customApiKey,
-                                onValueChange = { customApiKey = it },
-                                label = { Text("Firebase Web API Key", fontSize = 11.sp) },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                textStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
-                            )
-                            Button(
-                                onClick = {
-                                    syncManager.saveFirebaseProjectId(customProjId.trim())
-                                    syncManager.saveFirebaseApiKey(customApiKey.trim())
-                                    coroutineScope.launch {
-                                        val (ok, msg) = syncManager.pingCloudConnection()
-                                        firebasePingStatus = if (ok) "🟢 $msg" else "🔴 $msg"
-                                        Toast.makeText(context, "Saved & Tested: $msg", Toast.LENGTH_SHORT).show()
-                                    }
+                            Text(
+                                text = when (cloudConnected) {
+                                    true -> "Cloud Connected"
+                                    false -> "Cloud Unavailable"
+                                    null -> "Connecting to Cloud..."
                                 },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                Text("Save & Test Firebase Connection", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (cloudConnected == false) Color(0xFF92400E) else Color(0xFF065F46)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (!isCheckingCloud) {
+                                    isCheckingCloud = true
+                                    coroutineScope.launch {
+                                        val (ok, _) = syncManager.pingCloudConnection()
+                                        isCheckingCloud = false
+                                        cloudConnected = ok
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            if (isCheckingCloud) {
+                                CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = GreenIn)
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh Cloud Status",
+                                    tint = if (cloudConnected == false) Color(0xFF92400E) else GreenIn,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -17525,7 +17477,7 @@ fun OnboardingSetupScreen(
                                 textAlign = TextAlign.Center
                             )
                         }
-                        Icon(Icons.Default.Storefront, contentDescription = null, tint = GreenIn, modifier = Modifier.size(44.dp))
+                        Icon(Icons.Rounded.Store, contentDescription = null, tint = GreenIn, modifier = Modifier.size(44.dp))
                         Text(
                             text = if (isOnline) "Create or Join a Business" else "Create Your Business Offline",
                             style = MaterialTheme.typography.titleMedium.copy(
@@ -17776,7 +17728,7 @@ fun OnboardingSetupScreen(
                                 text = if (isOnline) {
                                     "🤝 Invited to a team? Sign In with your invited email & password (or tap Sign Up if new) — your shared business connects automatically."
                                 } else {
-                                    "New offline user? Tap Sign Up above to enter your own Name, Email & Business Name — no generic Offline Business is ever created."
+                                    "New offline user? Tap Sign Up above to enter your own Name, Email & Business Name."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF166534),
@@ -18062,7 +18014,7 @@ fun OnboardingSetupScreen(
                                 onValueChange = { businessName = it },
                                 label = { Text(if (!isOnline) "Business / Shop Name *" else "Business / Shop Name") },
                                 placeholder = { Text("e.g. Al-Madina Traders") },
-                                leadingIcon = { Icon(Icons.Default.Storefront, contentDescription = null, tint = GreenIn) },
+                                leadingIcon = { Icon(Icons.Rounded.Store, contentDescription = null, tint = GreenIn) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("signup_business_name_input"),
                                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
@@ -18072,7 +18024,7 @@ fun OnboardingSetupScreen(
                                 onValueChange = { bookName = it },
                                 label = { Text("First Book Name (Optional)") },
                                 placeholder = { Text("e.g. Daily Sales (leave blank to add later)") },
-                                leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null, tint = GreenIn) },
+                                leadingIcon = { Icon(Icons.Rounded.MenuBook, contentDescription = null, tint = GreenIn) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("signup_book_name_input"),
                                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
@@ -18296,10 +18248,9 @@ fun OnboardingSetupScreen(
                                     )
                                     Text(
                                         text = when {
-                                            isEmailSent -> "Automatic Reset Email Sent"
+                                            isEmailSent -> "Password Reset Email Sent"
                                             resetDispatchStatus == "RATE_LIMITED" -> "Please Wait Before Retrying"
-                                            resetDispatchStatus == "EMAIL_AUTH_DISABLED" -> "Enable Email Auth in Firebase"
-                                            else -> "Automatic Email Temporarily Unavailable"
+                                            else -> "Password Reset Unavailable"
                                         },
                                         fontWeight = FontWeight.Bold,
                                         color = if (isEmailSent) Color(0xFF166534) else Color(0xFF92400E),
@@ -18308,10 +18259,9 @@ fun OnboardingSetupScreen(
                                     )
                                     Text(
                                         text = when {
-                                            isEmailSent -> "Google sent a secure password reset email to $displayTarget. Open the link in your inbox or spam folder to set a new password, then return here to Sign In."
+                                            isEmailSent -> "A password reset link was sent to $displayTarget. Open the link in your inbox or spam folder to set a new password, then return here to Sign In."
                                             resetDispatchStatus == "RATE_LIMITED" -> "Too many password reset requests were sent recently. Please wait a few minutes and check your inbox or spam folder for $displayTarget."
-                                            resetDispatchStatus == "EMAIL_AUTH_DISABLED" -> "To send automatic reset emails via Google, open Firebase Console -> Authentication -> Sign-in method and enable Email/Password."
-                                            else -> "Could not reach Google's automatic email service right now. Please check your internet connection and try again."
+                                            else -> "Password reset could not be sent right now. Please check your internet connection and try again."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFF334155),
@@ -20799,7 +20749,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Firebase Cloud Sync:")
+                        Text("Cloud Status:")
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
@@ -20809,7 +20759,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isFirebaseCloudActive) "Active (Cloud On)" else "Offline Mode (Local SQLite DB)",
+                                text = if (isFirebaseCloudActive) "Cloud Connected" else "Offline Mode (Local Storage)",
                                 fontWeight = FontWeight.Bold,
                                 color = if (isFirebaseCloudActive) GreenIn else MaterialTheme.colorScheme.primary
                             )
@@ -20882,7 +20832,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Auto-Sync with Google Drive", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "Turn OFF to pause Drive only — Firebase Cloud stays ON",
+                                    "Turn OFF to pause Drive only — Cloud Sync stays ON",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -21282,7 +21232,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
             title = { Text("Turn Off Google Drive?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Google Drive sync and backup will be turned off on this device. Your Firebase Cloud Sync and local data will stay ON and unaffected.",
+                    "Google Drive sync and backup will be turned off on this device. Your Cloud Sync and local data will stay ON and unaffected.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -21291,7 +21241,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                     onClick = {
                         viewModel.disconnectGoogleDrive()
                         showSettingsDriveOffConfirm = false
-                        Toast.makeText(context, "Google Drive turned off. Firebase Cloud Sync remains active.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Google Drive turned off. Cloud Sync remains active.", Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -23746,7 +23696,13 @@ fun SuperAdminSecretLoginDialog(
     var confirmPasswordInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var isRecoveryMode by remember { mutableStateOf(false) }
+    var isRecoveryVerified by remember { mutableStateOf(false) }
+    var resetPhraseInput by remember { mutableStateOf("") }
+    var recoveryNewPass by remember { mutableStateOf("") }
+    var recoveryConfirmPass by remember { mutableStateOf("") }
     var adminLockoutRemaining by remember { mutableLongStateOf(viewModel.getAdminLockoutRemainingSeconds()) }
+    val biometricSupported = remember(context) { canAuthenticateBiometric(context) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(adminLockoutRemaining) {
@@ -23790,7 +23746,12 @@ fun SuperAdminSecretLoginDialog(
                             modifier = Modifier.size(48.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text("👑", fontSize = 24.sp)
+                                Icon(
+                                    Icons.Rounded.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = GreenIn,
+                                    modifier = Modifier.size(26.dp)
+                                )
                             }
                         }
                         Column {
@@ -23801,7 +23762,11 @@ fun SuperAdminSecretLoginDialog(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (hasMasterConfigured) "Master Password Required" else "First-Time Setup",
+                                text = when {
+                                    isRecoveryMode -> "Reset Master Password"
+                                    hasMasterConfigured -> "Master Password Required"
+                                    else -> "First-Time Setup"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = GreenIn,
                                 fontWeight = FontWeight.Bold
@@ -23835,7 +23800,7 @@ fun SuperAdminSecretLoginDialog(
                                 color = Color.Gray
                             )
                             Text(
-                                text = if (isUserSignedIn) (userName.ifBlank { userEmail }) else "Local Guest / Offline",
+                                text = if (isUserSignedIn) (userName.ifBlank { userEmail }) else "Signed Out / Setup",
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.bodyMedium
                             )
@@ -23852,7 +23817,7 @@ fun SuperAdminSecretLoginDialog(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = if (isSuperAdmin) "👑 SUPER ADMIN" else "LOCKED",
+                                text = if (isSuperAdmin) "SUPER ADMIN" else "LOCKED",
                                 color = Color.White,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -23872,171 +23837,335 @@ fun SuperAdminSecretLoginDialog(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (!hasMasterConfigured) {
+                        if (isRecoveryMode) {
                             Text(
-                                text = "🛡️ Set Initial Master Password",
+                                text = "Reset Forgotten Master Password",
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = GreenIn
                             )
-                            Text(
-                                text = "Create your private Master Password (at least 6 characters) to protect the Super Admin Console on this device.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Text(
-                                text = "🔐 Master Password Verification",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = GreenIn
-                            )
-                            Text(
-                                text = "Enter your Master Password to unlock the Super Admin Console and manage registered users.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        if (adminLockoutRemaining > 0L) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(8.dp),
+                            if (!isRecoveryVerified) {
+                                Text(
+                                    text = if (biometricSupported) {
+                                        "Verify your fingerprint (or type RESET below) to set a new Super Admin Master Password."
+                                    } else {
+                                        "Type RESET below to confirm setting a new Super Admin Master Password on this device."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (biometricSupported) {
+                                    Button(
+                                        onClick = {
+                                            launchBiometricUnlockPrompt(
+                                                context = context,
+                                                title = "Verify Device Owner",
+                                                subtitle = "Verify fingerprint to reset Super Admin Master Password",
+                                                onSuccess = {
+                                                    isRecoveryVerified = true
+                                                    Toast.makeText(context, "Verified! Enter a new Master Password.", Toast.LENGTH_SHORT).show()
+                                                },
+                                                onError = { err ->
+                                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("super_admin_biometric_reset_btn"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
+                                    ) {
+                                        Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Verify Fingerprint to Reset", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = resetPhraseInput,
+                                    onValueChange = { resetPhraseInput = it },
+                                    label = { Text("Type RESET to confirm") },
+                                    placeholder = { Text("RESET") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("super_admin_reset_phrase_input"),
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        if (resetPhraseInput.trim().equals("RESET", ignoreCase = true)) {
+                                            isRecoveryVerified = true
+                                        } else {
+                                            Toast.makeText(context, "Please type RESET to continue.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("super_admin_confirm_reset_phrase_btn"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Continue Password Reset", fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = recoveryNewPass,
+                                    onValueChange = { recoveryNewPass = it },
+                                    label = { Text("New Master Password (min 6 chars)") },
+                                    leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null) },
+                                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                            Icon(
+                                                if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                contentDescription = "Toggle password visibility"
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("super_admin_recovery_new_pass_input"),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                OutlinedTextField(
+                                    value = recoveryConfirmPass,
+                                    onValueChange = { recoveryConfirmPass = it },
+                                    label = { Text("Confirm New Master Password") },
+                                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("super_admin_recovery_confirm_pass_input"),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                Button(
+                                    onClick = {
+                                        val p1 = recoveryNewPass.trim()
+                                        val p2 = recoveryConfirmPass.trim()
+                                        when {
+                                            p1.length < 6 -> Toast.makeText(context, "Password must be at least 6 characters", Toast.LENGTH_SHORT).show()
+                                            p1 != p2 -> Toast.makeText(context, "Passwords do not match", Toast.LENGTH_SHORT).show()
+                                            else -> {
+                                                val (ok, msg) = viewModel.resetSuperAdminMasterPasswordAfterVerification(p1)
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                if (ok) {
+                                                    hasMasterConfigured = true
+                                                    isRecoveryMode = false
+                                                    isRecoveryVerified = false
+                                                    resetPhraseInput = ""
+                                                    recoveryNewPass = ""
+                                                    recoveryConfirmPass = ""
+                                                    adminLockoutRemaining = 0L
+                                                    viewModel.refreshCloudAccounts()
+                                                    onOpenRegistry()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("super_admin_save_reset_pass_btn"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
+                                ) {
+                                    Text("Save New Password & Unlock", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    isRecoveryMode = false
+                                    isRecoveryVerified = false
+                                    resetPhraseInput = ""
+                                    recoveryNewPass = ""
+                                    recoveryConfirmPass = ""
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                Text("Back to Master Password Sign In")
+                            }
+                        } else {
+                            if (!hasMasterConfigured) {
                                 Text(
-                                    text = "Too many incorrect attempts. Try again in ${adminLockoutRemaining}s.",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "Set Initial Master Password",
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(10.dp)
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = GreenIn
+                                )
+                                Text(
+                                    text = "Create your private Master Password (at least 6 characters) to protect the Super Admin Console on this device.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    text = "Master Password Verification",
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = GreenIn
+                                )
+                                Text(
+                                    text = "Enter your Master Password to unlock the Super Admin Console and manage registered users.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        }
 
-                        OutlinedTextField(
-                            value = passwordInput,
-                            onValueChange = { passwordInput = it },
-                            label = { Text(if (hasMasterConfigured) "Master Password" else "Create Master Password (min 6 chars)") },
-                            placeholder = { Text(if (hasMasterConfigured) "Enter Master Password" else "Enter at least 6 characters") },
-                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                    Icon(
-                                        if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                        contentDescription = "Toggle password visibility"
+                            if (adminLockoutRemaining > 0L) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Too many incorrect attempts. Try again in ${adminLockoutRemaining}s.",
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(10.dp)
                                     )
                                 }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("secret_master_password_input"),
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp)
-                        )
+                            }
 
-                        if (!hasMasterConfigured) {
                             OutlinedTextField(
-                                value = confirmPasswordInput,
-                                onValueChange = { confirmPasswordInput = it },
-                                label = { Text("Confirm Master Password") },
-                                placeholder = { Text("Re-enter Master Password") },
-                                leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null) },
+                                value = passwordInput,
+                                onValueChange = { passwordInput = it },
+                                label = { Text(if (hasMasterConfigured) "Master Password" else "Create Master Password (min 6 chars)") },
+                                placeholder = { Text(if (hasMasterConfigured) "Enter Master Password" else "Enter at least 6 characters") },
+                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                                 visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                        Icon(
+                                            if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                            contentDescription = "Toggle password visibility"
+                                        )
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("secret_master_confirm_input"),
+                                    .testTag("secret_master_password_input"),
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp)
                             )
-                        }
 
-                        Button(
-                            onClick = {
-                                val enteredPass = passwordInput.trim()
-                                if (!hasMasterConfigured) {
-                                    if (enteredPass.length < 6) {
-                                        Toast.makeText(context, "Master Password must be at least 6 characters", Toast.LENGTH_SHORT).show()
-                                        return@Button
-                                    }
-                                    if (enteredPass != confirmPasswordInput.trim()) {
-                                        Toast.makeText(context, "Passwords do not match", Toast.LENGTH_SHORT).show()
-                                        return@Button
-                                    }
-                                    val (ok, msg) = viewModel.claimSuperAdminMasterPassword(enteredPass)
-                                    if (ok) {
-                                        hasMasterConfigured = true
-                                        passwordInput = ""
-                                        confirmPasswordInput = ""
-                                        viewModel.refreshCloudAccounts()
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        onOpenRegistry()
-                                    } else {
-                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                    }
-                                } else {
-                                    if (enteredPass.isBlank()) {
-                                        Toast.makeText(context, "Please enter Master Password", Toast.LENGTH_SHORT).show()
-                                        return@Button
-                                    }
-                                    isLoading = true
-                                    scope.launch {
-                                        val success = viewModel.loginSuperAdminWithPassword(enteredPass)
-                                        isLoading = false
-                                        if (success) {
+                            if (!hasMasterConfigured) {
+                                OutlinedTextField(
+                                    value = confirmPasswordInput,
+                                    onValueChange = { confirmPasswordInput = it },
+                                    label = { Text("Confirm Master Password") },
+                                    placeholder = { Text("Re-enter Master Password") },
+                                    leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null) },
+                                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("secret_master_confirm_input"),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    val enteredPass = passwordInput.trim()
+                                    if (!hasMasterConfigured) {
+                                        if (enteredPass.length < 6) {
+                                            Toast.makeText(context, "Master Password must be at least 6 characters", Toast.LENGTH_SHORT).show()
+                                            return@Button
+                                        }
+                                        if (enteredPass != confirmPasswordInput.trim()) {
+                                            Toast.makeText(context, "Passwords do not match", Toast.LENGTH_SHORT).show()
+                                            return@Button
+                                        }
+                                        val (ok, msg) = viewModel.claimSuperAdminMasterPassword(enteredPass)
+                                        if (ok) {
+                                            hasMasterConfigured = true
                                             passwordInput = ""
-                                            adminLockoutRemaining = 0L
+                                            confirmPasswordInput = ""
                                             viewModel.refreshCloudAccounts()
-                                            Toast.makeText(context, "Super Admin Authenticated!", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                             onOpenRegistry()
                                         } else {
-                                            adminLockoutRemaining = viewModel.getAdminLockoutRemainingSeconds()
-                                            val errMsg = if (adminLockoutRemaining > 0L) {
-                                                "Locked out for ${adminLockoutRemaining}s due to repeated failures"
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else {
+                                        if (enteredPass.isBlank()) {
+                                            Toast.makeText(context, "Please enter Master Password", Toast.LENGTH_SHORT).show()
+                                            return@Button
+                                        }
+                                        isLoading = true
+                                        scope.launch {
+                                            val success = viewModel.loginSuperAdminWithPassword(enteredPass)
+                                            isLoading = false
+                                            if (success) {
+                                                passwordInput = ""
+                                                adminLockoutRemaining = 0L
+                                                viewModel.refreshCloudAccounts()
+                                                Toast.makeText(context, "Super Admin Authenticated!", Toast.LENGTH_SHORT).show()
+                                                onOpenRegistry()
                                             } else {
-                                                "Access Denied: Incorrect Master Password"
+                                                adminLockoutRemaining = viewModel.getAdminLockoutRemainingSeconds()
+                                                val errMsg = if (adminLockoutRemaining > 0L) {
+                                                    "Locked out for ${adminLockoutRemaining}s due to repeated failures"
+                                                } else {
+                                                    "Access Denied: Incorrect Master Password"
+                                                }
+                                                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
                                             }
-                                            Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
                                         }
                                     }
+                                },
+                                enabled = !isLoading && (!hasMasterConfigured || adminLockoutRemaining == 0L),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("secret_master_unlock_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
+                            ) {
+                                if (isLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Verifying...")
+                                } else {
+                                    Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        if (hasMasterConfigured) "Verify & Open Super Admin" else "Set Password & Open Console",
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
-                            },
-                            enabled = !isLoading && (!hasMasterConfigured || adminLockoutRemaining == 0L),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("secret_master_unlock_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
-                        ) {
-                            if (isLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Verifying...")
-                            } else {
-                                Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    if (hasMasterConfigured) "Verify & Open Super Admin" else "Set Password & Open Console",
-                                    fontWeight = FontWeight.Bold
-                                )
+                            }
+
+                            if (hasMasterConfigured) {
+                                TextButton(
+                                    onClick = {
+                                        isRecoveryMode = true
+                                        isRecoveryVerified = false
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("super_admin_forgot_password_btn")
+                                ) {
+                                    Text("Forgot Master Password? Reset", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
                 }
 
-                if (isUserSignedIn || isSuperAdmin) {
+                if (isSuperAdmin) {
                     TextButton(
                         onClick = {
                             viewModel.logoutSuperAdmin()
-                            Toast.makeText(context, "Signed out to guest/offline mode.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Signed out from Super Admin.", Toast.LENGTH_SHORT).show()
                             onDismiss()
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sign Out Current Session", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                        Text("Exit Super Admin & Sign Out", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -24104,7 +24233,7 @@ fun SuperAdminConsoleScreen(
                             )
                             Text("Super Admin Console", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                         }
-                        Text("Firebase Cloud Database Management", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Cloud Account Management", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 },
                 actions = {
@@ -24113,7 +24242,7 @@ fun SuperAdminConsoleScreen(
                             onClick = onSwitch,
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Icon(Icons.Default.Store, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Store, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Cashbooks")
                         }
@@ -24168,7 +24297,7 @@ fun SuperAdminConsoleScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                "Direct access to Firebase Cloud User Registry",
+                                "Direct access to Cloud User Registry",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -24179,7 +24308,7 @@ fun SuperAdminConsoleScreen(
                             shape = CircleShape
                         ) {
                             Text(
-                                "● Firebase Active",
+                                "● Cloud Connected",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -24205,7 +24334,7 @@ fun SuperAdminConsoleScreen(
                         OutlinedButton(
                             onClick = {
                                 viewModel.refreshCloudAccounts {
-                                    Toast.makeText(context, "Fetched ${it.size} Firebase users!", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Fetched ${it.size} cloud users!", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             enabled = !isRefreshing,
@@ -24216,7 +24345,7 @@ fun SuperAdminConsoleScreen(
                             } else {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Refresh DB")
+                                Text("Refresh")
                             }
                         }
                     }
@@ -24269,7 +24398,7 @@ fun SuperAdminConsoleScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.PersonOff, contentDescription = null, modifier = Modifier.size(48.dp), tint = Color.Gray)
-                        Text("No matching Firebase users found.", color = Color.Gray, style = MaterialTheme.typography.bodyMedium)
+                        Text("No matching cloud users found.", color = Color.Gray, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             } else {
@@ -24410,7 +24539,7 @@ fun SuperAdminConsoleScreen(
                                             fontFamily = FontFamily.Monospace
                                         )
                                         Text(
-                                            text = "Firebase DB",
+                                            text = "Cloud Synced",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -24591,7 +24720,7 @@ fun SuperAdminConsoleScreen(
                 }
             },
             text = {
-                Text("Are you sure you want to delete user '${acc.email.ifBlank { acc.username }}' from Firebase Cloud DB? This action cannot be undone.")
+                Text("Are you sure you want to delete user '${acc.email.ifBlank { acc.username }}' from Cloud DB? This action cannot be undone.")
             },
             confirmButton = {
                 Button(

@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Cash Book pro</string>
     <string name="drive_backup_title">Google Drive Sync &amp; Backup</string>
-    <string name="drive_backup_subtitle">Independent Drive backup — turning Drive OFF keeps Firebase Cloud ON</string>
+    <string name="drive_backup_subtitle">Independent Drive backup — turning Drive OFF keeps Cloud Connected</string>
     <string name="drive_connect_cta">Connect Google Drive</string>
     <string name="drive_reconnect_cta">Reconnect Google Drive</string>
     <string name="drive_backup_now_cta">Sync with Drive</string>

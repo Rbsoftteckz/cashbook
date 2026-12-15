@@ -110,4 +110,52 @@ class OfflineAccountSyncTest {
         assertTrue(ok)
         assertTrue(syncManager.hasRegisteredAccount())
     }
+
+    @Test
+    fun `restoreDatabase deduplicates repeated identical businesses and skips empty Main Business stubs`() {
+        val db = com.example.data.LedgerDatabase.getDatabase(context)
+        val dao = db.ledgerDao()
+        kotlinx.coroutines.runBlocking {
+            dao.getAllTransactionsList().forEach { dao.deleteTransaction(it) }
+            dao.getAllBooksList().forEach { dao.deleteBook(it) }
+            dao.getAllBusinessesList().forEach { dao.deleteBusiness(it) }
+
+            val backupJson = """
+                {
+                  "account_info": { "user_email": "rasool@example.com" },
+                  "businesses": [
+                    { "id": 1, "name": "Rasool Bakhsh's Business", "userEmail": "rasool@example.com", "createdAt": 1000 },
+                    { "id": 2, "name": "Rasool Bakhsh's Business", "userEmail": "rasool@example.com", "createdAt": 2000 },
+                    { "id": 3, "name": "Rasool Bakhsh's Business", "userEmail": "rasool@example.com", "createdAt": 3000 },
+                    { "id": 4, "name": "Main Business", "userEmail": "rasool@example.com", "createdAt": 4000 }
+                  ],
+                  "books": [
+                    { "id": 10, "businessId": 1, "name": "Daily Cash", "phone": "", "createdAt": 1500 }
+                  ]
+                }
+            """.trimIndent()
+
+            syncManager.registerUserOffline("Rasool Bakhsh", "rasool@example.com", "rasool", "Pass@1234")
+            val restored = syncManager.restoreDatabase(backupJson, dao)
+            assertTrue(restored)
+
+            val businesses = dao.getAllBusinessesList()
+            assertEquals(1, businesses.size)
+            assertEquals("Rasool Bakhsh's Business", businesses.first().name)
+            val books = dao.getAllBooksList()
+            assertEquals(1, books.size)
+            assertEquals(businesses.first().id, books.first().businessId)
+        }
+    }
+
+    @Test
+    fun `super admin master password can be claimed and reset after verification`() {
+        val (claimed, _) = syncManager.claimSuperAdminMasterPassword("OldAdmin#123")
+        assertTrue(claimed)
+        assertTrue(syncManager.loginSuperAdminWithPassword("OldAdmin#123"))
+
+        assertTrue(syncManager.setSuperAdminMasterPassword("NewAdmin#456"))
+        assertFalse(syncManager.loginSuperAdminWithPassword("OldAdmin#123"))
+        assertTrue(syncManager.loginSuperAdminWithPassword("NewAdmin#456"))
+    }
 }

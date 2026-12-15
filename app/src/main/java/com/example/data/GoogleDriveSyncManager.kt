@@ -2184,32 +2184,59 @@ class GoogleDriveSyncManager(private val context: Context) {
             val bookIdMap = mutableMapOf<Int, Int>()
             val partyIdMap = mutableMapOf<Int, Int>()
 
-            // Restore/Merge Businesses (2-pass: exact name first, then createdAt fallback for renames, never overwrite unsynced local edits)
+            // Restore/Merge Businesses (2-pass: exact name first, then createdAt fallback for renames, deduplicating identical remote rows)
             if (root.has("businesses")) {
                 val bizArray = root.getJSONArray("businesses")
                 val docAccountEmail = root.optJSONObject("account_info")?.optString("user_email", "")?.trim()?.lowercase() ?: ""
+                val bookCountByRemoteBizId = mutableMapOf<Int, Int>()
+                if (root.has("books")) {
+                    val booksArray = root.getJSONArray("books")
+                    for (bi in 0 until booksArray.length()) {
+                        val bObj = booksArray.getJSONObject(bi)
+                        val bId = bObj.optInt("businessId", -1)
+                        if (bId >= 0) {
+                            bookCountByRemoteBizId[bId] = (bookCountByRemoteBizId[bId] ?: 0) + 1
+                        }
+                    }
+                }
                 data class RemoteBizRow(val oldId: Int, val name: String, val ownerEmail: String, val createdAt: Long)
                 val remoteBizRows = mutableListOf<RemoteBizRow>()
                 for (i in 0 until bizArray.length()) {
                     val obj = bizArray.getJSONObject(i)
                     val oldId = obj.getInt("id")
-                    val bName = obj.getString("name")
+                    val bName = obj.getString("name").trim()
                     val rawBizEmail = obj.optString("userEmail", "").trim().lowercase()
                     val createdAt = obj.getLong("createdAt")
                     if (isCloudSession && isOfflineBusinessOrEmail(rawBizEmail, bName)) continue
                     if (isBusinessDeleted(bName, createdAt)) continue
+                    val remoteBooksForRow = bookCountByRemoteBizId[oldId] ?: 0
+                    val isAutoStub = (bName.equals("Main Business", ignoreCase = true) ||
+                        bName.equals("Offline Business", ignoreCase = true) ||
+                        bName.equals("Offline User's Business", ignoreCase = true)) && remoteBooksForRow == 0
+                    if (isAutoStub) continue
                     val ownerEmail = when {
                         rawBizEmail.isNotBlank() -> rawBizEmail
                         docAccountEmail.isNotBlank() && !docAccountEmail.endsWith(".local") -> docAccountEmail
-                        isCloudSession -> sessionEmail
                         else -> sessionEmail
                     }
                     remoteBizRows.add(RemoteBizRow(oldId, bName, ownerEmail, createdAt))
                 }
 
+                // Track canonical local ID per (normalized name, ownerEmail) so duplicate remote rows map to one business
                 val matchedRemoteBizIndices = mutableSetOf<Int>()
-                // Pass 1: exact name match
+                val canonicalKeyToLocalId = mutableMapOf<String, Int>()
+                fun bizKey(name: String, owner: String): String =
+                    "${name.trim().lowercase()}|${owner.trim().lowercase()}"
+
+                // Pass 1: exact name match (preferring rows that own books first)
                 remoteBizRows.forEachIndexed { idx, row ->
+                    val key = bizKey(row.name, row.ownerEmail)
+                    val alreadyMappedId = canonicalKeyToLocalId[key]
+                    if (alreadyMappedId != null) {
+                        matchedRemoteBizIndices.add(idx)
+                        bizIdMap[row.oldId] = alreadyMappedId
+                        return@forEachIndexed
+                    }
                     val matchedByName = existingBizList.find {
                         it.name.equals(row.name, ignoreCase = true) &&
                             (it.userEmail.isBlank() || it.userEmail.equals(row.ownerEmail, ignoreCase = true)) &&
@@ -2221,6 +2248,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                     if (matchedByName != null) {
                         matchedRemoteBizIndices.add(idx)
                         bizIdMap[row.oldId] = matchedByName.id
+                        canonicalKeyToLocalId[key] = matchedByName.id
                         val needsEmailFix = matchedByName.userEmail.isBlank() && row.ownerEmail.isNotBlank()
                         val needsNameFix = matchedByName.isSynced && !matchedByName.name.equals(row.name, ignoreCase = true) && row.name.isNotBlank()
                         if (needsEmailFix || needsNameFix) {
@@ -2236,9 +2264,15 @@ class GoogleDriveSyncManager(private val context: Context) {
                     }
                 }
 
-                // Pass 2: createdAt match (handles renamed business without creating duplicate) or default placeholder match, else insert
+                // Pass 2: createdAt match (handles renamed business without creating duplicate) or default placeholder match, else insert once per unique key
                 remoteBizRows.forEachIndexed { idx, row ->
                     if (idx in matchedRemoteBizIndices) return@forEachIndexed
+                    val key = bizKey(row.name, row.ownerEmail)
+                    val alreadyInsertedId = canonicalKeyToLocalId[key]
+                    if (alreadyInsertedId != null) {
+                        bizIdMap[row.oldId] = alreadyInsertedId
+                        return@forEachIndexed
+                    }
                     val matchedByCreatedAt = if (row.createdAt > 0L) {
                         existingBizList.filter {
                             it.createdAt == row.createdAt &&
@@ -2257,6 +2291,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                     val matched = matchedByCreatedAt ?: defaultMatch
                     if (matched != null) {
                         bizIdMap[row.oldId] = matched.id
+                        canonicalKeyToLocalId[key] = matched.id
                         val needsEmailFix = matched.userEmail.isBlank() && row.ownerEmail.isNotBlank()
                         val needsNameFix = matched.isSynced && !matched.name.equals(row.name, ignoreCase = true) && row.name.isNotBlank()
                         if (needsEmailFix || needsNameFix) {
@@ -2279,6 +2314,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                         )
                         val newId = dao.insertBusiness(newBiz).toInt()
                         bizIdMap[row.oldId] = newId
+                        canonicalKeyToLocalId[key] = newId
                         existingBizList.add(newBiz.copy(id = newId))
                     }
                 }
@@ -4637,7 +4673,7 @@ class GoogleDriveSyncManager(private val context: Context) {
             val body = payload.toString().toRequestBody("application/json".toMediaType())
 
             var syncSuccess = false
-            var syncSource = "Firebase Cloud"
+            var syncSource = "Cloud"
 
             for (cDocId in ownedDocIds) {
                 if (!isSafeResourceSegment(cDocId)) continue
@@ -4653,7 +4689,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                     client.newCall(patchReq).execute().use { response ->
                         if (response.isSuccessful) {
                             syncSuccess = true
-                            syncSource = "Firebase Firestore"
+                            syncSource = "Cloud"
                         } else if (response.code == 404) {
                             val postUrl = "https://firestore.googleapis.com/v1/projects/$encProjId/databases/(default)/documents/cashbooks?documentId=$encCDocId&key=$encApiKey"
                             val postReqBuilder = Request.Builder().url(postUrl)
@@ -4664,17 +4700,17 @@ class GoogleDriveSyncManager(private val context: Context) {
                             client.newCall(postReq).execute().use { postRes ->
                                 if (postRes.isSuccessful) {
                                     syncSuccess = true
-                                    syncSource = "Firebase Firestore"
+                                    syncSource = "Cloud"
                                 } else {
-                                    lastHttpError = "Firestore HTTP ${postRes.code}"
+                                    lastHttpError = "Cloud HTTP ${postRes.code}"
                                 }
                             }
                         } else {
-                            lastHttpError = "Firestore HTTP ${response.code}"
+                            lastHttpError = "Cloud HTTP ${response.code}"
                         }
                     }
                 } catch (e: Exception) {
-                    lastHttpError = "Firestore Error: ${e.localizedMessage}"
+                    lastHttpError = "Cloud Error: ${e.localizedMessage}"
                     Log.e("GoogleDriveSyncManager", "Firestore patch error", e)
                 }
             }
@@ -4688,7 +4724,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                 }
                 editor.apply()
                 markSerializedSnapshotSynced(dao, serializedSnapshot)
-                return@withContext if (restored) "🟢 Restored & Synced from $syncSource ($userEmail)" else "🟢 Synced with $syncSource ($userEmail)"
+                return@withContext if (restored) "🟢 Cloud Connected & Restored" else "🟢 Cloud Connected"
             }
 
             // Fallback to Realtime Database REST
@@ -4701,19 +4737,19 @@ class GoogleDriveSyncManager(private val context: Context) {
                 client.newCall(rtdbReq).execute().use { rtdbRes ->
                     if (rtdbRes.isSuccessful) {
                         markSerializedSnapshotSynced(dao, serializedSnapshot)
-                        return@withContext if (restored) "🟢 Restored & Synced (Realtime DB)" else "🟢 Synced with Realtime DB"
+                        return@withContext if (restored) "🟢 Cloud Connected & Restored" else "🟢 Cloud Connected"
                     } else {
-                        if (lastHttpError == null) lastHttpError = "Realtime DB HTTP ${rtdbRes.code}"
+                        if (lastHttpError == null) lastHttpError = "Cloud HTTP ${rtdbRes.code}"
                     }
                 }
             } catch (e: Exception) {
                 Log.e("GoogleDriveSyncManager", "Realtime DB fallback failed", e)
             }
 
-            return@withContext "🔴 Firebase Sync Failed: ${lastHttpError ?: "Permission Denied / Connection Failed"}"
+            return@withContext "🔴 Cloud Sync Failed: ${lastHttpError ?: "Connection Failed"}"
         } catch (e: Exception) {
             Log.e("GoogleDriveSyncManager", "Error in syncWithFirebaseCloud", e)
-            return@withContext "🔴 Firebase Error: ${e.localizedMessage ?: "Connection Failed"}"
+            return@withContext "🔴 Cloud Error: ${e.localizedMessage ?: "Connection Failed"}"
         }
     }
 
@@ -4884,19 +4920,13 @@ class GoogleDriveSyncManager(private val context: Context) {
                 .build()
             client.newCall(req).execute().use { response ->
                 if (response.isSuccessful) {
-                    Pair(true, "Firebase Live Firestore Connected (200 OK)")
-                } else if (response.code == 404) {
-                    Pair(false, "Firebase Database Not Found (HTTP 404)")
-                } else if (response.code == 403) {
-                    Pair(false, "Firebase Permission Error (HTTP 403 Forbidden)")
-                } else if (response.code == 401 || response.code == 400) {
-                    Pair(false, "Firebase Auth Error (HTTP ${response.code})")
+                    Pair(true, "Cloud Connected")
                 } else {
-                    Pair(false, "Firebase Error (HTTP ${response.code})")
+                    Pair(false, "Cloud Unavailable (HTTP ${response.code})")
                 }
             }
         } catch (e: Exception) {
-            Pair(false, "Firebase Disconnected (${e.localizedMessage ?: "No Internet"})")
+            Pair(false, "Cloud Disconnected (${e.localizedMessage ?: "No Internet"})")
         }
     }
 
@@ -4906,7 +4936,7 @@ class GoogleDriveSyncManager(private val context: Context) {
             val hasDriveAutoBackup = isDriveLinked() && isDriveAutoBackupEnabled()
 
             if (!hasFirebaseSession && !hasDriveAutoBackup) {
-                return@withContext "Offline Local Mode — Saved in local SQLite database"
+                return@withContext "Offline Mode — Saved locally on device"
             }
 
             var firebaseMessage: String? = null
@@ -4914,7 +4944,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                 firebaseMessage = try {
                     syncWithFirebaseCloud(dao)
                 } catch (e: Exception) {
-                    "Firebase Sync Error: ${e.message}"
+                    "Cloud Sync Error: ${e.message}"
                 }
             }
 

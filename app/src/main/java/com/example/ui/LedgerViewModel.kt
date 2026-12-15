@@ -165,7 +165,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             _isSyncing.value = true
-            _syncStatus.value = "Pinging Cloud Server..."
+            _syncStatus.value = "Checking Cloud Connection..."
             val (online, msg) = syncManager.pingCloudConnection()
             _isOnline.value = online
             _syncStatus.value = msg
@@ -725,27 +725,8 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 val superAdmin = syncManager.isSuperAdminLoggedIn()
                 var activeEmail = syncManager.getEmail().trim().lowercase()
 
-                // Auto-purge any legacy auto-generated empty "Offline Business" / "Offline User's Business" stubs from older installs
-                val allBusinessesAtLaunch = dao.getAllBusinessesList()
-                val allBooksAtLaunch = dao.getAllBooksList()
-                val allTxsAtLaunch = dao.getAllTransactionsList()
-                val txCountsByBook = allTxsAtLaunch.groupingBy { it.bookId }.eachCount()
-
-                allBusinessesAtLaunch.forEach { biz ->
-                    val bizOwner = biz.userEmail.trim().lowercase()
-                    val isStubName = biz.name.equals("Offline Business", ignoreCase = true) ||
-                        biz.name.equals("Offline User's Business", ignoreCase = true)
-                    val isStubOwner = bizOwner == "offline@cashbook.local" || bizOwner == "offline_user@cashbook.local"
-                    if (isStubName || (isStubOwner && biz.name.contains("Offline", ignoreCase = true))) {
-                        val bizBooks = allBooksAtLaunch.filter { it.businessId == biz.id }
-                        val hasAnyTx = bizBooks.any { (txCountsByBook[it.id] ?: 0) > 0 }
-                        if (!hasAnyTx) {
-                            dao.deleteBooksForBusiness(biz.id)
-                            dao.deleteTeamMembersForBusiness(biz.id)
-                            dao.deleteBusiness(biz)
-                        }
-                    }
-                }
+                // Auto-purge legacy offline stubs and repeated empty auto-generated "'s Business" duplicates
+                cleanupDuplicateAndAutoStubBusinesses(dao)
 
                 // If legacy "offline@cashbook.local" session was left logged in without real user-authored businesses, reset to clean onboarding
                 val isLegacyStubSession = activeEmail == "offline@cashbook.local" ||
@@ -892,6 +873,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 val message = syncManager.syncWithCloud(database.ledgerDao())
+                cleanupDuplicateAndAutoStubBusinesses(database.ledgerDao())
                 if (checkIsOnline()) {
                     _syncStatus.value = message
                 } else {
@@ -940,15 +922,9 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         _activeBook.value = null
                     }
-                } else if (syncManager.isUserSignedIn() && !pendingCloudSync && syncManager.isRealCloudAccount()) {
-                    val email = syncManager.getEmail().trim().lowercase()
-                    if (email.isNotBlank() && !email.endsWith(".local") && !syncManager.hasPendingCloudAccountSync(email)) {
-                        val globalAcc = syncManager.getGlobalAccounts().find { it.email.equals(email, ignoreCase = true) }
-                        val rawName = globalAcc?.name?.trim()?.ifBlank { null } ?: syncManager.getName().trim().ifBlank { null }
-                        if (!rawName.equals("Offline User", ignoreCase = true) && !rawName.isNullOrBlank() && !rawName.contains("@")) {
-                            createBusinessAndBook("${rawName}'s Business", "")
-                        }
-                    }
+                } else {
+                    _activeBusiness.value = null
+                    _activeBook.value = null
                 }
             } catch (e: Exception) {
                 _syncStatus.value = "Sync Interrupted: ${e.message}"
@@ -1127,15 +1103,31 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         if (cleanBizName.isBlank()) return
         val userEmail = syncManager.getEmail().trim().lowercase()
         viewModelScope.launch {
-            syncManager.removeBusinessFromTombstones(cleanBizName)
-            syncManager.markLocalDbModified()
-            val id = repository.insertBusiness(Business(name = cleanBizName, userEmail = userEmail, isSynced = false))
-            val newBiz = Business(id = id.toInt(), name = cleanBizName, userEmail = userEmail, isSynced = false)
-            _activeBusiness.value = newBiz
+            val existingOwned = database.ledgerDao().getAllBusinessesList().firstOrNull {
+                it.name.equals(cleanBizName, ignoreCase = true) &&
+                    (it.userEmail.isBlank() || it.userEmail.equals(userEmail, ignoreCase = true))
+            }
+            val targetBiz = if (existingOwned != null) {
+                existingOwned
+            } else {
+                syncManager.removeBusinessFromTombstones(cleanBizName)
+                syncManager.markLocalDbModified()
+                val id = repository.insertBusiness(Business(name = cleanBizName, userEmail = userEmail, isSynced = false))
+                Business(id = id.toInt(), name = cleanBizName, userEmail = userEmail, isSynced = false)
+            }
+            _activeBusiness.value = targetBiz
             if (cleanBookName.isNotBlank()) {
-                syncManager.removeBookFromTombstones(newBiz.id, cleanBookName)
-                val bookId = repository.insertBook(Book(businessId = newBiz.id, name = cleanBookName, phone = cleanBookPhone, isSynced = false))
-                _activeBook.value = Book(id = bookId.toInt(), businessId = newBiz.id, name = cleanBookName, phone = cleanBookPhone, isSynced = false)
+                syncManager.removeBookFromTombstones(targetBiz.id, cleanBookName)
+                val existingBook = database.ledgerDao().getAllBooksList().firstOrNull {
+                    it.businessId == targetBiz.id && it.name.equals(cleanBookName, ignoreCase = true)
+                }
+                val targetBook = if (existingBook != null) {
+                    existingBook
+                } else {
+                    val bookId = repository.insertBook(Book(businessId = targetBiz.id, name = cleanBookName, phone = cleanBookPhone, isSynced = false))
+                    Book(id = bookId.toInt(), businessId = targetBiz.id, name = cleanBookName, phone = cleanBookPhone, isSynced = false)
+                }
+                _activeBook.value = targetBook
             } else {
                 _activeBook.value = null
             }
@@ -1143,6 +1135,76 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             _isHomeBooksHubVisible.value = true
             triggerCloudSync()
         }
+    }
+
+    internal suspend fun cleanupDuplicateAndAutoStubBusinesses(dao: LedgerDao) {
+        val allBusinessesNow = dao.getAllBusinessesList()
+        if (allBusinessesNow.isEmpty()) return
+        val allBooksNow = dao.getAllBooksList()
+        val allTxsNow = dao.getAllTransactionsList()
+        val txCountsByBook = allTxsNow.groupingBy { it.bookId }.eachCount()
+
+        val deletedIds = mutableSetOf<Int>()
+        suspend fun deleteEmptyBiz(biz: Business, recordTombstone: Boolean) {
+            if (!deletedIds.add(biz.id)) return
+            dao.deleteBooksForBusiness(biz.id)
+            dao.deleteTeamMembersForBusiness(biz.id)
+            dao.deleteBusiness(biz)
+            if (recordTombstone) {
+                syncManager.recordDeletedBusiness(biz.name, biz.userEmail)
+            }
+        }
+
+        // 1. Purge empty legacy/auto-stub businesses (never touch any business with books/entries)
+        allBusinessesNow.forEach { biz ->
+            val bizOwner = biz.userEmail.trim().lowercase()
+            val bizBooks = allBooksNow.filter { it.businessId == biz.id }
+            val hasAnyTx = bizBooks.any { (txCountsByBook[it.id] ?: 0) > 0 }
+            val isOfflineStub = biz.name.equals("Offline Business", ignoreCase = true) ||
+                biz.name.equals("Offline User's Business", ignoreCase = true) ||
+                ((bizOwner == "offline@cashbook.local" || bizOwner == "offline_user@cashbook.local") &&
+                    biz.name.contains("Offline", ignoreCase = true))
+            val isGenericDefaultStub = (biz.name.equals("Main Business", ignoreCase = true) ||
+                biz.name.equals("My Business", ignoreCase = true)) && bizBooks.isEmpty()
+
+            if ((isOfflineStub || isGenericDefaultStub) && !hasAnyTx) {
+                deleteEmptyBiz(biz, recordTombstone = true)
+            }
+        }
+
+        // 2. Deduplicate repeated businesses with the same (name, owner) that have 0 books & 0 entries
+        val remainingBusinesses = allBusinessesNow.filterNot { it.id in deletedIds }
+        remainingBusinesses
+            .groupBy { "${it.name.trim().lowercase()}|${it.userEmail.trim().lowercase()}" }
+            .values
+            .filter { it.size > 1 }
+            .forEach { group ->
+                val nonEmpty = group.filter { biz ->
+                    val bizBooks = allBooksNow.filter { it.businessId == biz.id }
+                    val hasAnyTx = bizBooks.any { (txCountsByBook[it.id] ?: 0) > 0 }
+                    bizBooks.isNotEmpty() || hasAnyTx
+                }
+                val empty = group.filter { biz ->
+                    val bizBooks = allBooksNow.filter { it.businessId == biz.id }
+                    val hasAnyTx = bizBooks.any { (txCountsByBook[it.id] ?: 0) > 0 }
+                    bizBooks.isEmpty() && !hasAnyTx
+                }
+                if (nonEmpty.isNotEmpty()) {
+                    // Preserve every business that holds books/entries; drop extra empty duplicates
+                    empty.forEach { deleteEmptyBiz(it, recordTombstone = false) }
+                } else if (empty.size > 1) {
+                    val isAutoPossessiveStub = empty.first().name.trim().endsWith("'s Business", ignoreCase = true)
+                    if (isAutoPossessiveStub) {
+                        // Purge repeated auto-generated "<Name>'s Business" stubs completely
+                        empty.forEach { deleteEmptyBiz(it, recordTombstone = true) }
+                    } else {
+                        // Keep the first user-named business and delete extra empty copies
+                        empty.sortedBy { it.createdAt }.drop(1).forEach {
+                            deleteEmptyBiz(it, recordTombstone = false)
+                        }
+                    }
+                }
+            }
     }
 
     fun deleteBusiness(business: Business) {
@@ -1425,32 +1487,46 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         return if (visibleBusinesses.isEmpty()) {
-            val bizName = cleanBizInput.ifBlank {
-                if (name.isNotBlank()) "${name.trim()}'s Business" else "Main Business"
-            }
-            syncManager.removeBusinessFromTombstones(bizName)
-            syncManager.markLocalDbModified()
-            val id = repository.insertBusiness(Business(name = bizName, userEmail = cleanEmail, isSynced = false))
-            val newBiz = Business(id = id.toInt(), name = bizName, userEmail = cleanEmail, isSynced = false)
-            _activeBusiness.value = newBiz
-            if (cleanBookInput.isNotBlank()) {
-                syncManager.removeBookFromTombstones(newBiz.id, cleanBookInput)
-                val bookId = repository.insertBook(Book(businessId = newBiz.id, name = cleanBookInput, isSynced = false))
-                _activeBook.value = Book(id = bookId.toInt(), businessId = newBiz.id, name = cleanBookInput, isSynced = false)
+            if (cleanBizInput.isNotBlank() &&
+                !cleanBizInput.equals("Offline Business", ignoreCase = true) &&
+                !cleanBizInput.equals("Offline User's Business", ignoreCase = true)
+            ) {
+                syncManager.removeBusinessFromTombstones(cleanBizInput)
+                syncManager.markLocalDbModified()
+                val id = repository.insertBusiness(Business(name = cleanBizInput, userEmail = cleanEmail, isSynced = false))
+                val newBiz = Business(id = id.toInt(), name = cleanBizInput, userEmail = cleanEmail, isSynced = false)
+                _activeBusiness.value = newBiz
+                if (cleanBookInput.isNotBlank()) {
+                    syncManager.removeBookFromTombstones(newBiz.id, cleanBookInput)
+                    val bookId = repository.insertBook(Book(businessId = newBiz.id, name = cleanBookInput, isSynced = false))
+                    _activeBook.value = Book(id = bookId.toInt(), businessId = newBiz.id, name = cleanBookInput, isSynced = false)
+                } else {
+                    _activeBook.value = null
+                }
+                _isHomeBusinessesListVisible.value = false
+                _isHomeBooksHubVisible.value = true
+                if (regMsg != "OFFLINE_SAVED_PENDING_CLOUD") {
+                    triggerCloudSync()
+                }
+                val welcomeMsg = if (regMsg == "OFFLINE_SAVED_PENDING_CLOUD") {
+                    "Saved locally for '$cleanBizInput'! Cloud account & sync will run automatically when online."
+                } else {
+                    "Welcome ${name.ifBlank { username }}! Account registered."
+                }
+                Pair(true, welcomeMsg)
             } else {
+                // Never auto-create a generic business; let the user enter their own business name or join via invite
+                _activeBusiness.value = null
                 _activeBook.value = null
+                _isHomeBusinessesListVisible.value = true
+                _isHomeBooksHubVisible.value = false
+                val welcomeMsg = if (regMsg == "OFFLINE_SAVED_PENDING_CLOUD") {
+                    "Account saved offline! Enter your Business Name to continue."
+                } else {
+                    "Welcome ${name.ifBlank { username }}! Add your Business Name or join a team."
+                }
+                Pair(true, welcomeMsg)
             }
-            _isHomeBusinessesListVisible.value = false
-            _isHomeBooksHubVisible.value = true
-            if (regMsg != "OFFLINE_SAVED_PENDING_CLOUD") {
-                triggerCloudSync()
-            }
-            val welcomeMsg = if (regMsg == "OFFLINE_SAVED_PENDING_CLOUD") {
-                "Saved locally for '$bizName'! Cloud account & sync will run automatically when online."
-            } else {
-                "Welcome ${name.ifBlank { username }}! Account registered."
-            }
-            Pair(true, welcomeMsg)
         } else {
             val preferred = visibleBusinesses.find {
                 it.userEmail.isNotBlank() && !it.userEmail.equals(cleanEmail, ignoreCase = true)
@@ -1601,6 +1677,28 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
             syncManager.registerUserCloud("Super Admin", "admin@cashbook.com", "admin", trimmedNew)
         }
         return Pair(true, "Master Password updated successfully!")
+    }
+
+    fun resetSuperAdminMasterPasswordAfterVerification(newPass: String): Pair<Boolean, String> {
+        val trimmedNew = newPass.trim()
+        if (trimmedNew.length < 6) {
+            return Pair(false, "New Master Password must be at least 6 characters")
+        }
+        val saved = syncManager.setSuperAdminMasterPassword(trimmedNew)
+        if (!saved) {
+            return Pair(false, "Failed to reset Master Password")
+        }
+        val unlocked = syncManager.loginSuperAdminWithPassword(trimmedNew)
+        if (unlocked) {
+            updateAuthState()
+            _simulatedRole.value = "Boss"
+        }
+        globalAccounts.value = syncManager.getGlobalAccounts()
+        viewModelScope.launch {
+            syncManager.registerUserCloud("Super Admin", "admin@cashbook.com", "admin", trimmedNew)
+            triggerCloudSync()
+        }
+        return Pair(true, "Master Password reset and Super Admin unlocked!")
     }
 
     fun loginUser(userOrEmail: String, pass: String): Boolean {
