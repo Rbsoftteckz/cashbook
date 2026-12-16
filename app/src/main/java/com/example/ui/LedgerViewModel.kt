@@ -1674,7 +1674,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
         globalAccounts.value = syncManager.getGlobalAccounts()
         viewModelScope.launch {
-            syncManager.registerUserCloud("Super Admin", "admin@cashbook.com", "admin", trimmedNew)
+            syncManager.syncSuperAdminAccountCloudOnly(trimmedNew)
         }
         return Pair(true, "Master Password updated successfully!")
     }
@@ -1695,7 +1695,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
         globalAccounts.value = syncManager.getGlobalAccounts()
         viewModelScope.launch {
-            syncManager.registerUserCloud("Super Admin", "admin@cashbook.com", "admin", trimmedNew)
+            syncManager.syncSuperAdminAccountCloudOnly(trimmedNew)
             triggerCloudSync()
         }
         return Pair(true, "Master Password reset and Super Admin unlocked!")
@@ -1733,6 +1733,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     val globalAccounts = MutableStateFlow<List<com.example.data.RegisteredAccount>>(syncManager.getGlobalAccounts())
+    val cloudRegistryStatus = MutableStateFlow(syncManager.getCloudRegistryStatus())
     val isRefreshingAccounts = MutableStateFlow(false)
 
     fun refreshCloudAccounts(onComplete: ((List<com.example.data.RegisteredAccount>) -> Unit)? = null) {
@@ -1742,6 +1743,7 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
                 syncManager.fetchFirebaseAccountsCloud()
                 val updated = syncManager.getGlobalAccounts()
                 globalAccounts.value = updated
+                cloudRegistryStatus.value = syncManager.getCloudRegistryStatus()
                 onComplete?.invoke(updated)
             } catch (e: Exception) {
                 Log.e("LedgerViewModel", "Error refreshing cloud accounts", e)
@@ -1751,48 +1753,68 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun addUserCloud(name: String, email: String, username: String, pass: String, onComplete: ((Boolean) -> Unit)? = null) {
+    fun addUserCloud(name: String, email: String, username: String, pass: String, onComplete: ((Boolean, String) -> Unit)? = null) {
         viewModelScope.launch {
             isRefreshingAccounts.value = true
             try {
-                val success = syncManager.addUserCloud(name, email, username, pass)
-                refreshCloudAccounts()
-                onComplete?.invoke(success)
+                val (success, msg) = syncManager.addUserCloudDetailed(name, email, username, pass)
+                if (success) {
+                    syncManager.fetchFirebaseAccountsCloud()
+                    globalAccounts.value = syncManager.getGlobalAccounts()
+                    cloudRegistryStatus.value = syncManager.getCloudRegistryStatus()
+                }
+                onComplete?.invoke(success, msg)
             } catch (e: Exception) {
                 Log.e("LedgerViewModel", "Error adding user cloud", e)
-                onComplete?.invoke(false)
+                onComplete?.invoke(false, "Unable to add user: ${e.localizedMessage ?: "Error"}")
             } finally {
                 isRefreshingAccounts.value = false
             }
         }
     }
 
-    fun updateUserCloud(oldEmail: String, newName: String, newEmail: String, newUsername: String, newPass: String, onComplete: ((Boolean) -> Unit)? = null) {
+    fun updateUserCloud(
+        oldEmail: String,
+        oldUsername: String = "",
+        newName: String,
+        newEmail: String,
+        newUsername: String,
+        newPass: String,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
         viewModelScope.launch {
             isRefreshingAccounts.value = true
             try {
-                val success = syncManager.updateUserCloud(oldEmail, newName, newEmail, newUsername, newPass)
-                refreshCloudAccounts()
-                onComplete?.invoke(success)
+                val (success, msg) = syncManager.updateUserCloudDetailed(oldEmail, oldUsername, newName, newEmail, newUsername, newPass)
+                if (success) {
+                    syncManager.fetchFirebaseAccountsCloud()
+                    globalAccounts.value = syncManager.getGlobalAccounts()
+                    cloudRegistryStatus.value = syncManager.getCloudRegistryStatus()
+                }
+                onComplete?.invoke(success, msg)
             } catch (e: Exception) {
                 Log.e("LedgerViewModel", "Error updating user cloud", e)
-                onComplete?.invoke(false)
+                onComplete?.invoke(false, "Unable to update user: ${e.localizedMessage ?: "Error"}")
             } finally {
                 isRefreshingAccounts.value = false
             }
         }
     }
 
-    fun deleteUserCloud(emailToDelete: String, onComplete: ((Boolean) -> Unit)? = null) {
+    fun deleteUserCloud(emailToDelete: String, extraUsername: String = "", onComplete: ((Boolean, String) -> Unit)? = null) {
         viewModelScope.launch {
             isRefreshingAccounts.value = true
             try {
-                val success = syncManager.deleteUserCloud(emailToDelete)
-                refreshCloudAccounts()
-                onComplete?.invoke(success)
+                val (success, msg) = syncManager.deleteUserCloudDetailed(emailToDelete, extraUsername)
+                if (success) {
+                    syncManager.fetchFirebaseAccountsCloud()
+                    globalAccounts.value = syncManager.getGlobalAccounts()
+                    cloudRegistryStatus.value = syncManager.getCloudRegistryStatus()
+                }
+                onComplete?.invoke(success, msg)
             } catch (e: Exception) {
                 Log.e("LedgerViewModel", "Error deleting user cloud", e)
-                onComplete?.invoke(false)
+                onComplete?.invoke(false, "Unable to delete user: ${e.localizedMessage ?: "Error"}")
             } finally {
                 isRefreshingAccounts.value = false
             }
@@ -1843,6 +1865,63 @@ class LedgerViewModel(application: Application) : AndroidViewModel(application) 
         _simulatedRole.value = "Boss"
         triggerCloudSync()
         return true
+    }
+
+    suspend fun getRecoveryProfileForAccount(emailOrUser: String): com.example.data.RecoveryProfile? {
+        return syncManager.getRecoveryProfileForAccount(emailOrUser)
+    }
+
+    suspend fun verifyGoogleRecoveryToken(targetEmailOrUser: String, googleAccessToken: String): Pair<Boolean, String> {
+        return syncManager.verifyGoogleAccountMatchForRecovery(targetEmailOrUser, googleAccessToken)
+    }
+
+    fun verifySecurityAnswerForRecovery(answer: String, storedHash: String): Boolean {
+        return syncManager.verifySecurityAnswerForRecovery(answer, storedHash)
+    }
+
+    suspend fun completeVerifiedPasswordReset(
+        emailOrUser: String,
+        newPass: String,
+        verifiedBy: String
+    ): Pair<Boolean, String> {
+        val (ok, msg) = syncManager.completeVerifiedPasswordResetCloud(emailOrUser, newPass, verifiedBy)
+        if (ok) {
+            updateAuthState()
+            _simulatedRole.value = "Boss"
+            globalAccounts.value = syncManager.getGlobalAccounts()
+            if (checkIsOnline()) {
+                triggerCloudSync()
+            }
+        }
+        return Pair(ok, msg)
+    }
+
+    fun getCurrentUserRecoveryOptions(): Triple<String, Boolean, String> {
+        return syncManager.getCurrentUserRecoveryOptions()
+    }
+
+    suspend fun saveUserRecoveryOptions(
+        securityQuestion: String,
+        securityAnswer: String,
+        recoveryGoogleEmail: String
+    ): Pair<Boolean, String> {
+        return syncManager.saveUserRecoveryOptionsCloud(securityQuestion, securityAnswer, recoveryGoogleEmail)
+    }
+
+    suspend fun issueTrustedDeviceAutoCode(emailOrUser: String): String? {
+        return syncManager.issueTrustedDeviceAutoCode(emailOrUser)
+    }
+
+    fun verifyTrustedDeviceAutoCode(emailOrUser: String, codeInput: String): Boolean {
+        return syncManager.verifyTrustedDeviceAutoCode(emailOrUser, codeInput)
+    }
+
+    suspend fun generateOneTimeRecoveryCode(targetEmailOrUser: String): Pair<Boolean, String> {
+        return syncManager.generateOneTimeRecoveryCodeCloud(targetEmailOrUser)
+    }
+
+    fun verifyOneTimeRecoveryCode(codeInput: String, profile: com.example.data.RecoveryProfile): Boolean {
+        return syncManager.verifyOneTimeRecoveryCode(codeInput, profile)
     }
 
     // --- Transactions Actions ---

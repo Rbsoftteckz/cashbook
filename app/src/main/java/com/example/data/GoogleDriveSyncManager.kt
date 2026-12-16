@@ -54,6 +54,27 @@ data class SharedWorkspaceRef(
     val lockPastEntries: Boolean = false
 )
 
+data class RecoveryProfile(
+    val resolvedEmail: String,
+    val accountName: String,
+    val username: String,
+    val isTrustedDevice: Boolean,
+    val securityQuestion: String,
+    val securityAnswerHash: String,
+    val recoveryGoogleEmail: String,
+    val driveEmail: String,
+    val hasAppLockPin: Boolean,
+    val recoveryCodeHash: String = "",
+    val recoveryCodeExpiry: Long = 0L
+)
+
+data class CloudRegistryStatus(
+    val cloudFetchSucceeded: Boolean = false,
+    val lastSyncedAtMillis: Long = 0L,
+    val cloudSyncedKeys: Set<String> = emptySet(),
+    val errorMessage: String = ""
+)
+
 class GoogleDriveSyncManager(private val context: Context) {
 
     private val syncMutex = Mutex()
@@ -145,6 +166,10 @@ class GoogleDriveSyncManager(private val context: Context) {
         const val REDIRECT_URI = "https://localhost/oauth2redirect"
         val DRIVE_SCOPES: List<Scope> = listOf(
             Scope("https://www.googleapis.com/auth/drive.appdata"),
+            Scope("https://www.googleapis.com/auth/userinfo.email"),
+            Scope("https://www.googleapis.com/auth/userinfo.profile")
+        )
+        val RECOVERY_GOOGLE_SCOPES: List<Scope> = listOf(
             Scope("https://www.googleapis.com/auth/userinfo.email"),
             Scope("https://www.googleapis.com/auth/userinfo.profile")
         )
@@ -464,6 +489,110 @@ class GoogleDriveSyncManager(private val context: Context) {
         return RegisteredAccount(name, email, username, pass)
     }
 
+    private fun sanitizedAccountKey(emailOrUser: String): String =
+        emailOrUser.trim().lowercase().replace(Regex("[^a-zA-Z0-9_]"), "_")
+
+    private fun markEmailTrustedOnThisDevice(identifier: String) {
+        val clean = identifier.trim().lowercase()
+        if (clean.isBlank() || clean.endsWith(".local") || clean == "admin" || clean == "superadmin" || clean == "admin@cashbook.com") return
+        val existing = (prefs.getString("trusted_device_emails", "") ?: "")
+            .split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+        if (existing.add(clean)) {
+            prefs.edit().putString("trusted_device_emails", existing.joinToString(",")).apply()
+        }
+    }
+
+    private fun isEmailTrustedLocally(vararg identifiers: String): Boolean {
+        val trustedSet = (prefs.getString("trusted_device_emails", "") ?: "")
+            .split(",")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val driveEmail = getDriveAccountEmail().trim().lowercase()
+        val savedUser = (prefs.getString("username", "") ?: "").trim().lowercase()
+        val savedEmail = (prefs.getString("user_email", "") ?: "").trim().lowercase()
+        return identifiers.any { raw ->
+            val id = raw.trim().lowercase()
+            id.isNotBlank() && (
+                id in trustedSet ||
+                    (driveEmail.isNotBlank() && id == driveEmail) ||
+                    (savedEmail.isNotBlank() && id == savedEmail) ||
+                    (savedUser.isNotBlank() && id == savedUser)
+                )
+        }
+    }
+
+    private fun setPassResetMethodLocal(identifier: String, method: String, ts: Long = System.currentTimeMillis()) {
+        val key = sanitizedAccountKey(identifier)
+        if (key.isBlank()) return
+        val editor = prefs.edit()
+        if (method.isBlank()) {
+            editor.remove("pass_reset_method_$key")
+            editor.remove("pass_updated_at_$key")
+            editor.remove("pw_reset_ts_$key")
+        } else {
+            editor.putString("pass_reset_method_$key", method)
+            editor.putLong("pass_updated_at_$key", ts)
+            editor.putLong("pw_reset_ts_$key", ts)
+        }
+        editor.commit()
+    }
+
+    private fun getPassResetMethodLocal(identifier: String): String {
+        val key = sanitizedAccountKey(identifier)
+        if (key.isBlank()) return ""
+        return (prefs.getString("pass_reset_method_$key", "") ?: "").trim()
+    }
+
+    private fun saveLocalRecoveryMetadata(
+        identifier: String,
+        question: String? = null,
+        answerHash: String? = null,
+        recoveryGoogleEmail: String? = null
+    ) {
+        val key = sanitizedAccountKey(identifier)
+        if (key.isBlank()) return
+        val editor = prefs.edit()
+        if (question != null) editor.putString("sec_q_$key", question.trim())
+        if (recoveryGoogleEmail != null) editor.putString("rec_google_$key", recoveryGoogleEmail.trim().lowercase())
+        editor.apply()
+        if (answerHash != null) {
+            putSecretPref("sec_a_$key", answerHash.trim(), commit = true)
+        }
+    }
+
+    private fun saveLocalOneTimeRecoveryCode(identifier: String, codeHash: String, expiryMs: Long) {
+        val key = sanitizedAccountKey(identifier)
+        if (key.isBlank()) return
+        if (codeHash.isBlank() || expiryMs <= 0L) {
+            prefs.edit().remove("rec_code_exp_$key").commit()
+            putSecretPref("rec_code_hash_$key", "", commit = true)
+        } else {
+            prefs.edit().putLong("rec_code_exp_$key", expiryMs).commit()
+            putSecretPref("rec_code_hash_$key", codeHash, commit = true)
+        }
+    }
+
+    private fun getLocalOneTimeRecoveryCode(identifier: String): Pair<String, Long> {
+        val key = sanitizedAccountKey(identifier)
+        if (key.isBlank()) return Pair("", 0L)
+        val hash = getSecretPref("rec_code_hash_$key").trim()
+        val exp = prefs.getLong("rec_code_exp_$key", 0L)
+        return Pair(hash, exp)
+    }
+
+    private fun getLocalRecoveryMetadata(identifier: String): Triple<String, String, String> {
+        val key = sanitizedAccountKey(identifier)
+        if (key.isBlank()) return Triple("", "", "")
+        val q = (prefs.getString("sec_q_$key", "") ?: "").trim()
+        val aHash = getSecretPref("sec_a_$key").trim()
+        val recGoogle = (prefs.getString("rec_google_$key", "") ?: "").trim().lowercase()
+        return Triple(q, aHash, recGoogle)
+    }
+
     private fun syncUserToMasterCloud(acc: RegisteredAccount): Boolean {
         return try {
             val cleanEmail = acc.email.trim().lowercase()
@@ -473,13 +602,46 @@ class GoogleDriveSyncManager(private val context: Context) {
             val targetKey = cleanEmail.ifBlank { cleanUser }
             val docId = "user_" + targetKey.replace(Regex("[^a-zA-Z0-9_]"), "_")
             val hashedPass = if (acc.pass.isBlank()) "" else SecurityHelper.hashSecret(acc.pass)
-            val payload = buildFirestoreFields(
+            val (secQ, secAHash, recGoogle) = getLocalRecoveryMetadata(targetKey)
+            val (recCodeHash, recCodeExp) = getLocalOneTimeRecoveryCode(targetKey)
+            val resetMethod = getPassResetMethodLocal(targetKey)
+            val passUpdatedTs = prefs.getLong("pass_updated_at_${sanitizedAccountKey(targetKey)}", 0L)
+            val pairs = mutableListOf<Pair<String, Any>>(
                 "name" to acc.name.trim(),
                 "email" to cleanEmail,
                 "username" to cleanUser,
                 "pass" to hashedPass,
                 "updatedAt" to System.currentTimeMillis()
             )
+            val isRealNonAdmin = !cleanEmail.endsWith(".local") &&
+                cleanEmail != "admin@cashbook.com" &&
+                cleanUser != "admin" &&
+                cleanUser != "superadmin"
+            if (isRealNonAdmin && isEmailTrustedLocally(cleanEmail, cleanUser)) {
+                pairs.add("trustedDeviceId" to getDeviceId())
+            }
+            if (secQ.isNotBlank() && secAHash.isNotBlank()) {
+                pairs.add("securityQuestion" to secQ)
+                pairs.add("securityAnswerHash" to secAHash)
+            }
+            if (recGoogle.isNotBlank()) {
+                pairs.add("recoveryGoogleEmail" to recGoogle)
+            }
+            if (recCodeHash.isNotBlank() && recCodeExp > System.currentTimeMillis()) {
+                pairs.add("recoveryCodeHash" to recCodeHash)
+                pairs.add("recoveryCodeExpiry" to recCodeExp)
+            } else {
+                pairs.add("recoveryCodeHash" to "")
+                pairs.add("recoveryCodeExpiry" to 0L)
+            }
+            if (resetMethod.isNotBlank()) {
+                pairs.add("passResetMethod" to resetMethod)
+                if (passUpdatedTs > 0L) pairs.add("passUpdatedAt" to passUpdatedTs)
+            } else {
+                pairs.add("passResetMethod" to "")
+            }
+
+            val payload = buildFirestoreFields(*pairs.toTypedArray())
             val idToken = getFirebaseAuthToken()
             val usersOk = patchOrPostFirestoreDoc("users", docId, payload, idToken)
             // Mirror inside cashbooks collection so direct lookup works even if /users collection rules differ
@@ -586,71 +748,341 @@ class GoogleDriveSyncManager(private val context: Context) {
             .first
     }
 
-    suspend fun addUserCloud(name: String, email: String, username: String, pass: String): Boolean = withContext(Dispatchers.IO) {
-        val acc = RegisteredAccount(name.trim(), email.trim(), username.trim(), pass.trim())
-        registerUserCloud(acc.name, acc.email, acc.username, acc.pass)
-        syncUserToMasterCloud(acc)
-        true
+    private fun getDeletedAccountTombstones(): Set<String> {
+        return prefs.getStringSet("deleted_cloud_accounts", emptySet())
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            ?: emptySet()
     }
 
-    suspend fun updateUserCloud(oldEmail: String, newName: String, newEmail: String, newUsername: String, newPass: String): Boolean = withContext(Dispatchers.IO) {
-        if (!isSuperAdminLoggedIn()) return@withContext false
+    private fun markAccountDeletedLocally(vararg identifiers: String) {
+        val updated = getDeletedAccountTombstones().toMutableSet()
+        identifiers.forEach { raw ->
+            val clean = raw.trim().lowercase()
+            if (clean.isNotBlank()) updated.add(clean)
+        }
+        prefs.edit().putStringSet("deleted_cloud_accounts", updated).commit()
+    }
+
+    private fun clearDeletedAccountTombstone(vararg identifiers: String) {
+        val updated = getDeletedAccountTombstones().toMutableSet()
+        var changed = false
+        identifiers.forEach { raw ->
+            val clean = raw.trim().lowercase()
+            if (clean.isNotBlank() && updated.remove(clean)) changed = true
+        }
+        if (changed) {
+            prefs.edit().putStringSet("deleted_cloud_accounts", updated).commit()
+        }
+    }
+
+    fun getCloudRegistryStatus(): CloudRegistryStatus {
+        val succeeded = prefs.getBoolean("cloud_registry_fetch_ok", false)
+        val lastSync = prefs.getLong("cloud_registry_last_sync_ms", 0L)
+        val keys = prefs.getStringSet("cloud_registry_synced_keys", emptySet())
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            ?: emptySet()
+        val err = prefs.getString("cloud_registry_last_error", "") ?: ""
+        return CloudRegistryStatus(succeeded, lastSync, keys, err)
+    }
+
+    private fun saveCloudRegistryStatus(status: CloudRegistryStatus) {
+        prefs.edit()
+            .putBoolean("cloud_registry_fetch_ok", status.cloudFetchSucceeded)
+            .putLong("cloud_registry_last_sync_ms", status.lastSyncedAtMillis)
+            .putStringSet("cloud_registry_synced_keys", status.cloudSyncedKeys)
+            .putString("cloud_registry_last_error", status.errorMessage)
+            .commit()
+    }
+
+    private fun deleteFirestoreAccountDocs(vararg identifiers: String): Boolean {
+        val projId = SecurityHelper.urlEncode(getFirebaseProjectId())
+        val apiKey = SecurityHelper.urlEncode(getFirebaseApiKey())
+        val idToken = getFirebaseAuthToken()
+        val variants = identifiers.map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .flatMap { raw ->
+                listOfNotNull(
+                    raw.replace(Regex("[^a-zA-Z0-9_]"), "_"),
+                    if (raw.contains("@")) raw.substringBefore("@").replace(Regex("[^a-zA-Z0-9_]"), "_") else null
+                )
+            }
+            .distinct()
+        if (variants.isEmpty()) return false
+        var allSucceeded = true
+        for (sanitized in variants) {
+            val urls = listOf(
+                "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/users/${SecurityHelper.urlEncode("user_$sanitized")}?key=$apiKey",
+                "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/cashbooks/${SecurityHelper.urlEncode("useraccount_$sanitized")}?key=$apiKey"
+            )
+            for (url in urls) {
+                try {
+                    val reqBuilder = Request.Builder().url(url).delete()
+                    idToken?.let { token -> reqBuilder.addHeader("Authorization", "Bearer $token") }
+                    client.newCall(reqBuilder.build()).execute().use { res ->
+                        if (!res.isSuccessful && res.code != 404) {
+                            allSucceeded = false
+                        }
+                    }
+                } catch (_: Exception) {
+                    allSucceeded = false
+                }
+            }
+        }
+        return allSucceeded
+    }
+
+    suspend fun addUserCloudDetailed(name: String, email: String, username: String, pass: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (!isSuperAdminLoggedIn()) return@withContext Pair(false, "Super Admin sign-in required.")
+        val cleanName = name.trim()
+        val cleanEmail = email.trim().lowercase()
+        val cleanPass = pass.trim()
+        val cleanUser = username.trim().lowercase().ifBlank {
+            if (cleanEmail.contains("@")) cleanEmail.substringBefore("@") else ""
+        }
+
+        if (cleanEmail.isBlank() && cleanUser.isBlank()) {
+            return@withContext Pair(false, "Email address or username is required.")
+        }
+        if (cleanEmail.isNotBlank() && (cleanEmail.endsWith(".local") || !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches())) {
+            return@withContext Pair(false, "Please enter a valid email address.")
+        }
+        if (cleanPass.length < 6) {
+            return@withContext Pair(false, "Password must be at least 6 characters.")
+        }
+
+        val existingCloud = fetchFirebaseAccountsCloud()
+        val duplicate = existingCloud.any { acc ->
+            (cleanEmail.isNotBlank() && acc.email.equals(cleanEmail, ignoreCase = true)) ||
+                (cleanUser.isNotBlank() && acc.username.equals(cleanUser, ignoreCase = true))
+        }
+        if (duplicate) {
+            return@withContext Pair(false, "An account with this email or username already exists.")
+        }
+
+        clearDeletedAccountTombstone(cleanEmail, cleanUser)
+        val hashedPass = SecurityHelper.hashSecret(cleanPass)
+        val newAcc = RegisteredAccount(
+            name = cleanName.ifBlank { cleanUser.ifBlank { cleanEmail.substringBefore("@") } },
+            email = cleanEmail,
+            username = cleanUser,
+            pass = hashedPass
+        )
+
+        val currentList = getGlobalAccounts().toMutableList()
+        currentList.add(newAcc)
+        replaceGlobalAccounts(currentList)
+
+        val activeApiKey = getIdentityToolkitApiKey()
+        if (cleanEmail.contains("@") && activeApiKey.startsWith("AIza")) {
+            try {
+                val url = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${SecurityHelper.urlEncode(activeApiKey)}"
+                val payload = JSONObject().apply {
+                    put("email", cleanEmail)
+                    put("password", cleanPass)
+                    put("returnSecureToken", false)
+                }.toString().toRequestBody("application/json".toMediaType())
+                client.newCall(Request.Builder().url(url).post(payload).build()).execute().close()
+            } catch (_: Exception) { }
+        }
+
+        val cloudSaved = syncUserToMasterCloud(newAcc)
+        val prevStatus = getCloudRegistryStatus()
+        val updatedKeys = prevStatus.cloudSyncedKeys.toMutableSet()
+        if (cloudSaved) {
+            if (cleanEmail.isNotBlank()) updatedKeys.add(cleanEmail)
+            if (cleanUser.isNotBlank()) updatedKeys.add(cleanUser)
+        }
+        saveCloudRegistryStatus(
+            prevStatus.copy(
+                cloudFetchSucceeded = cloudSaved || prevStatus.cloudFetchSucceeded,
+                lastSyncedAtMillis = if (cloudSaved) System.currentTimeMillis() else prevStatus.lastSyncedAtMillis,
+                cloudSyncedKeys = updatedKeys
+            )
+        )
+        Pair(
+            true,
+            if (cloudSaved) "User added and synced to Cloud!" else "User saved on this device (pending Cloud sync)."
+        )
+    }
+
+    suspend fun addUserCloud(name: String, email: String, username: String, pass: String): Boolean =
+        addUserCloudDetailed(name, email, username, pass).first
+
+    suspend fun updateUserCloudDetailed(
+        oldEmail: String,
+        oldUsername: String = "",
+        newName: String,
+        newEmail: String,
+        newUsername: String,
+        newPass: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (!isSuperAdminLoggedIn()) return@withContext Pair(false, "Super Admin sign-in required.")
         try {
-            val cleanOld = oldEmail.trim().lowercase()
-            val globalAccs = getGlobalAccounts().toMutableList()
-            val idx = globalAccs.indexOfFirst { it.email.trim().lowercase() == cleanOld || it.username.trim().lowercase() == cleanOld }
+            val cleanOldEmail = oldEmail.trim().lowercase()
+            val cleanOldUser = oldUsername.trim().lowercase()
+            val cleanNewEmail = newEmail.trim().lowercase()
+            val cleanNewUser = newUsername.trim().lowercase()
+            val cleanNewName = newName.trim()
             val trimmedPass = newPass.trim()
+
+            if (cleanNewEmail.isBlank() && cleanNewUser.isBlank()) {
+                return@withContext Pair(false, "Email or username cannot be empty.")
+            }
+            if (cleanNewEmail.isNotBlank() && (cleanNewEmail.endsWith(".local") || !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanNewEmail).matches())) {
+                return@withContext Pair(false, "Please enter a valid email address.")
+            }
+            if (trimmedPass.isNotBlank() && trimmedPass.length < 6) {
+                return@withContext Pair(false, "New password must be at least 6 characters.")
+            }
+
+            val globalAccs = getGlobalAccounts().toMutableList()
+            val idx = globalAccs.indexOfFirst { acc ->
+                (cleanOldEmail.isNotBlank() && acc.email.trim().lowercase() == cleanOldEmail) ||
+                    (cleanOldUser.isNotBlank() && acc.username.trim().lowercase() == cleanOldUser) ||
+                    (cleanOldEmail.isNotBlank() && acc.username.trim().lowercase() == cleanOldEmail)
+            }
+
+            val conflict = globalAccs.withIndex().any { (i, acc) ->
+                i != idx && (
+                    (cleanNewEmail.isNotBlank() && acc.email.trim().lowercase() == cleanNewEmail) ||
+                        (cleanNewUser.isNotBlank() && acc.username.trim().lowercase() == cleanNewUser)
+                    )
+            }
+            if (conflict) {
+                return@withContext Pair(false, "Another account already uses that email or username.")
+            }
+
             val resolvedPass = when {
                 trimmedPass.isNotBlank() -> SecurityHelper.hashSecret(trimmedPass)
                 idx >= 0 -> globalAccs[idx].pass
                 else -> ""
             }
-            val newAcc = RegisteredAccount(newName.trim(), newEmail.trim(), newUsername.trim(), resolvedPass)
+            val updatedAcc = RegisteredAccount(
+                name = cleanNewName.ifBlank { cleanNewUser.ifBlank { cleanNewEmail.substringBefore("@") } },
+                email = cleanNewEmail,
+                username = cleanNewUser,
+                pass = resolvedPass
+            )
 
-            // 1. Update local global accounts
+            clearDeletedAccountTombstone(cleanNewEmail, cleanNewUser)
             if (idx >= 0) {
-                globalAccs[idx] = newAcc
+                globalAccs[idx] = updatedAcc
             } else {
-                globalAccs.add(newAcc)
+                globalAccs.add(updatedAcc)
             }
-            saveGlobalAccounts(globalAccs)
+            replaceGlobalAccounts(globalAccs)
 
-            // 2. Push to Firestore
-            syncUserToMasterCloud(newAcc)
-            true
+            // If email/username key changed, remove old Firestore docs to prevent ghost duplicates
+            if ((cleanOldEmail.isNotBlank() && cleanOldEmail != cleanNewEmail) ||
+                (cleanOldUser.isNotBlank() && cleanOldUser != cleanNewUser && cleanOldEmail.isBlank())
+            ) {
+                deleteFirestoreAccountDocs(cleanOldEmail, cleanOldUser)
+                markAccountDeletedLocally(cleanOldEmail)
+            }
+
+            if (trimmedPass.isNotBlank()) {
+                val resetKey = cleanNewEmail.ifBlank { cleanNewUser }
+                setPassResetMethodLocal(resetKey, "in_app_reset")
+                if (cleanOldEmail.isNotBlank() && cleanOldEmail != resetKey) {
+                    setPassResetMethodLocal(cleanOldEmail, "in_app_reset")
+                }
+            }
+
+            val cloudSaved = syncUserToMasterCloud(updatedAcc)
+            val prevStatus = getCloudRegistryStatus()
+            val updatedKeys = prevStatus.cloudSyncedKeys.toMutableSet()
+            if (cloudSaved) {
+                if (cleanOldEmail.isNotBlank() && cleanOldEmail != cleanNewEmail) updatedKeys.remove(cleanOldEmail)
+                if (cleanNewEmail.isNotBlank()) updatedKeys.add(cleanNewEmail)
+                if (cleanNewUser.isNotBlank()) updatedKeys.add(cleanNewUser)
+            }
+            saveCloudRegistryStatus(
+                prevStatus.copy(
+                    cloudFetchSucceeded = cloudSaved || prevStatus.cloudFetchSucceeded,
+                    lastSyncedAtMillis = if (cloudSaved) System.currentTimeMillis() else prevStatus.lastSyncedAtMillis,
+                    cloudSyncedKeys = updatedKeys
+                )
+            )
+            Pair(
+                true,
+                if (cloudSaved) "User updated in Cloud!" else "User updated locally (Cloud offline)."
+            )
         } catch (e: Exception) {
             Log.e("GoogleDriveSyncManager", "Error updating user in Firestore", e)
-            false
+            Pair(false, "Unable to update user: ${e.localizedMessage ?: "Error"}")
         }
     }
 
-    suspend fun deleteUserCloud(emailToDelete: String): Boolean = withContext(Dispatchers.IO) {
-        if (!isSuperAdminLoggedIn()) return@withContext false
+    suspend fun updateUserCloud(oldEmail: String, newName: String, newEmail: String, newUsername: String, newPass: String): Boolean =
+        updateUserCloudDetailed(oldEmail, "", newName, newEmail, newUsername, newPass).first
+
+    suspend fun deleteUserCloudDetailed(emailOrUsername: String, extraUsername: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (!isSuperAdminLoggedIn()) return@withContext Pair(false, "Super Admin sign-in required.")
         try {
-            val cleanTarget = emailToDelete.trim().lowercase()
+            val cleanTarget = emailOrUsername.trim().lowercase()
+            val cleanExtra = extraUsername.trim().lowercase()
+            if (cleanTarget.isBlank() && cleanExtra.isBlank()) {
+                return@withContext Pair(false, "Invalid account identifier.")
+            }
+            if (cleanTarget == "admin@cashbook.com" || cleanTarget == "admin" || cleanTarget == "superadmin" ||
+                cleanExtra == "admin" || cleanExtra == "superadmin"
+            ) {
+                return@withContext Pair(false, "Cannot delete the Super Admin account.")
+            }
 
-            // 1. Remove from local global accounts list
-            val globalAccs = getGlobalAccounts().toMutableList()
-            globalAccs.removeAll { it.email.trim().lowercase() == cleanTarget || it.username.trim().lowercase() == cleanTarget }
-            saveGlobalAccounts(globalAccs)
+            val existing = getGlobalAccounts().firstOrNull { acc ->
+                (cleanTarget.isNotBlank() && (acc.email.equals(cleanTarget, true) || acc.username.equals(cleanTarget, true))) ||
+                    (cleanExtra.isNotBlank() && acc.username.equals(cleanExtra, true))
+            }
+            val identifiers = listOfNotNull(
+                cleanTarget.takeIf { it.isNotBlank() },
+                cleanExtra.takeIf { it.isNotBlank() },
+                existing?.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() },
+                existing?.username?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ).distinct()
 
-            // 2. Delete document from Firestore
-            val docId = "user_" + cleanTarget.replace(Regex("[^a-zA-Z0-9_]"), "_")
-            val projId = SecurityHelper.urlEncode(getFirebaseProjectId())
-            val apiKey = SecurityHelper.urlEncode(getFirebaseApiKey())
-            val url = "https://firestore.googleapis.com/v1/projects/$projId/databases/(default)/documents/users/${SecurityHelper.urlEncode(docId)}?key=$apiKey"
-            val reqBuilder = Request.Builder().url(url).delete()
-            getFirebaseAuthToken()?.let { token -> reqBuilder.addHeader("Authorization", "Bearer $token") }
-            client.newCall(reqBuilder.build()).execute().close()
-            true
+            val globalAccs = getGlobalAccounts().filterNot { acc ->
+                val ae = acc.email.trim().lowercase()
+                val au = acc.username.trim().lowercase()
+                ae in identifiers || au in identifiers
+            }
+            replaceGlobalAccounts(globalAccs)
+            markAccountDeletedLocally(*identifiers.toTypedArray())
+
+            val cloudDeleted = deleteFirestoreAccountDocs(*identifiers.toTypedArray())
+            val prevStatus = getCloudRegistryStatus()
+            val updatedKeys = prevStatus.cloudSyncedKeys.toMutableSet().apply {
+                removeAll(identifiers.toSet())
+            }
+            saveCloudRegistryStatus(
+                prevStatus.copy(
+                    lastSyncedAtMillis = if (cloudDeleted) System.currentTimeMillis() else prevStatus.lastSyncedAtMillis,
+                    cloudSyncedKeys = updatedKeys
+                )
+            )
+            Pair(
+                true,
+                if (cloudDeleted) "User deleted from Cloud and device!" else "User removed locally (Cloud deletion will retry when online)."
+            )
         } catch (e: Exception) {
             Log.e("GoogleDriveSyncManager", "Error deleting user from Firestore", e)
-            false
+            Pair(false, "Failed to delete user: ${e.localizedMessage ?: "Network error"}")
         }
     }
+
+    suspend fun deleteUserCloud(emailToDelete: String): Boolean =
+        deleteUserCloudDetailed(emailToDelete).first
 
     suspend fun fetchFirebaseAccountsCloud(): List<RegisteredAccount> = withContext(Dispatchers.IO) {
         val list = mutableListOf<RegisteredAccount>()
+        val confirmedCloudKeys = mutableSetOf<String>()
+        val tombstones = getDeletedAccountTombstones()
+        var firestoreFetchSucceeded = false
+        var fetchError = ""
 
         // 1. Fetch from Firestore users collection with pagination so >20 accounts are never truncated
         try {
@@ -667,6 +1099,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                 var newPageToken: String? = null
                 client.newCall(req).execute().use { response ->
                     if (response.isSuccessful) {
+                        firestoreFetchSucceeded = true
                         val bodyStr = response.body?.string() ?: ""
                         if (bodyStr.isNotBlank()) {
                             val root = JSONObject(bodyStr)
@@ -676,38 +1109,69 @@ class GoogleDriveSyncManager(private val context: Context) {
                                 for (i in 0 until docs.length()) {
                                     val doc = docs.getJSONObject(i)
                                     val fields = doc.optJSONObject("fields") ?: continue
-                                    val n = fields.optJSONObject("name")?.optString("stringValue", "") ?: ""
-                                    val e = fields.optJSONObject("email")?.optString("stringValue", "") ?: ""
-                                    val un = fields.optJSONObject("username")?.optString("stringValue", "") ?: ""
-                                    val p = fields.optJSONObject("pass")?.optString("stringValue", "") ?: ""
-                                    if ((e.isNotBlank() || un.isNotBlank()) && !list.any { it.email.equals(e, true) || (un.isNotBlank() && it.username.equals(un, true)) }) {
-                                        list.add(RegisteredAccount(n, e, un, p))
+                                    val n = fields.optJSONObject("name")?.optString("stringValue", "")?.trim() ?: ""
+                                    val e = fields.optJSONObject("email")?.optString("stringValue", "")?.trim() ?: ""
+                                    val un = fields.optJSONObject("username")?.optString("stringValue", "")?.trim() ?: ""
+                                    val p = fields.optJSONObject("pass")?.optString("stringValue", "")?.trim() ?: ""
+                                    val cleanE = e.lowercase()
+                                    val cleanUn = un.lowercase()
+                                    val isStub = cleanE.endsWith(".local") || cleanUn == "offline_user"
+                                    val isTombstoned = (cleanE.isNotBlank() && cleanE in tombstones) ||
+                                        (cleanUn.isNotBlank() && cleanUn in tombstones)
+                                    if (!isStub && !isTombstoned && (cleanE.isNotBlank() || cleanUn.isNotBlank())) {
+                                        val alreadyAdded = list.any {
+                                            (cleanE.isNotBlank() && it.email.equals(cleanE, true)) ||
+                                                (cleanUn.isNotBlank() && it.username.equals(cleanUn, true))
+                                        }
+                                        if (!alreadyAdded) {
+                                            list.add(RegisteredAccount(n, e, un, p))
+                                            if (cleanE.isNotBlank()) confirmedCloudKeys.add(cleanE)
+                                            if (cleanUn.isNotBlank()) confirmedCloudKeys.add(cleanUn)
+                                        }
                                     }
                                 }
                             }
                         }
+                    } else {
+                        fetchError = "Cloud HTTP ${response.code}"
                     }
                 }
                 nextPageToken = newPageToken
                 pagesFetched++
             } while (!nextPageToken.isNullOrBlank() && pagesFetched < 5)
         } catch (e: Exception) {
+            fetchError = "Offline or Cloud unreachable"
             Log.e("GoogleDriveSyncManager", "Error fetching cloud accounts from Firestore /users", e)
         }
 
-        // 2. Compare against local accounts (preferring newer local password resets so stale cloud docs never overwrite a recent reset)
+        // 2. Merge local accounts carefully:
+        //    - If Firestore succeeded, do NOT resurrect accounts deleted in Cloud unless they are actively pending upload or Super Admin.
+        //    - If Firestore was offline/unreachable, preserve cached local accounts so Super Admin still sees them offline.
         val localAccs = getGlobalAccounts()
         for (acc in localAccs) {
             val cleanLocalEmail = acc.email.trim().lowercase()
             val cleanLocalUser = acc.username.trim().lowercase()
+            if (cleanLocalEmail.endsWith(".local") || cleanLocalUser == "offline_user") continue
+            if (cleanLocalEmail in tombstones || (cleanLocalUser.isNotBlank() && cleanLocalUser in tombstones)) continue
+
             val existingIdx = list.indexOfFirst {
                 (cleanLocalEmail.isNotBlank() && it.email.equals(cleanLocalEmail, ignoreCase = true)) ||
                     (cleanLocalUser.isNotBlank() && it.username.equals(cleanLocalUser, ignoreCase = true))
             }
+            val isSuperAdminEntry = cleanLocalEmail == "admin@cashbook.com" || cleanLocalUser == "admin"
+            val isPendingCreate = cleanLocalEmail.isNotBlank() && hasPendingCloudAccountSync(cleanLocalEmail)
+
             if (existingIdx < 0) {
-                if (cleanLocalEmail.isNotBlank() || cleanLocalUser.isNotBlank()) {
-                    list.add(acc)
-                    try { syncUserToMasterCloud(acc) } catch (_: Exception) {}
+                if (!firestoreFetchSucceeded || isPendingCreate || isSuperAdminEntry) {
+                    if (cleanLocalEmail.isNotBlank() || cleanLocalUser.isNotBlank()) {
+                        list.add(acc)
+                        if (firestoreFetchSucceeded && (isPendingCreate || isSuperAdminEntry)) {
+                            if (syncUserToMasterCloud(acc)) {
+                                if (cleanLocalEmail.isNotBlank()) confirmedCloudKeys.add(cleanLocalEmail)
+                                if (cleanLocalUser.isNotBlank()) confirmedCloudKeys.add(cleanLocalUser)
+                            }
+                        }
+                    }
                 }
             } else {
                 val resetKey = "pw_reset_ts_" + (cleanLocalEmail.ifBlank { cleanLocalUser }).replace(Regex("[^a-zA-Z0-9_]"), "_")
@@ -719,9 +1183,21 @@ class GoogleDriveSyncManager(private val context: Context) {
             }
         }
 
-        if (list.isNotEmpty()) {
+        if (firestoreFetchSucceeded) {
+            replaceGlobalAccounts(list)
+        } else if (list.isNotEmpty()) {
             saveGlobalAccounts(list)
         }
+
+        val prevStatus = getCloudRegistryStatus()
+        saveCloudRegistryStatus(
+            CloudRegistryStatus(
+                cloudFetchSucceeded = firestoreFetchSucceeded,
+                lastSyncedAtMillis = if (firestoreFetchSucceeded) System.currentTimeMillis() else prevStatus.lastSyncedAtMillis,
+                cloudSyncedKeys = if (firestoreFetchSucceeded) confirmedCloudKeys else prevStatus.cloudSyncedKeys,
+                errorMessage = if (firestoreFetchSucceeded) "" else fetchError.ifBlank { "Offline — showing cached accounts" }
+            )
+        )
         return@withContext getGlobalAccounts()
     }
 
@@ -738,14 +1214,26 @@ class GoogleDriveSyncManager(private val context: Context) {
             return@withContext true
         }
 
-        // 3. Query Firebase Auth API via createAuthUri using Identity Toolkit Web API key
+        // 3. Fetch accounts from Firestore directory first (avoids burning Firebase Identity Toolkit quota on createAuthUri)
+        val cloudAccounts = fetchFirebaseAccountsCloud()
+        val foundInFirestore = cloudAccounts.any { acc ->
+            val accEmail = acc.email.trim().lowercase()
+            val accUser = acc.username.trim().lowercase()
+            val accName = acc.name.trim().lowercase()
+            cleanInput == accEmail ||
+            cleanInput == accUser ||
+            cleanInput == accName ||
+            (accEmail.contains("@") && cleanInput == accEmail.substringBefore("@"))
+        }
+        if (foundInFirestore) return@withContext true
+
+        // 4. Only query Firebase Auth createAuthUri for full email inputs not found in Firestore directory
         val activeApiKey = getIdentityToolkitApiKey()
-        val targetEmail = if (cleanInput.contains("@")) cleanInput else "$cleanInput@cashbook.com"
-        if (activeApiKey.startsWith("AIza")) {
+        if (cleanInput.contains("@") && activeApiKey.startsWith("AIza")) {
             try {
                 val url = "https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${SecurityHelper.urlEncode(activeApiKey)}"
                 val payload = JSONObject().apply {
-                    put("identifier", targetEmail)
+                    put("identifier", cleanInput)
                     put("continueUri", "https://localhost")
                 }.toString().toRequestBody("application/json".toMediaType())
                 val req = Request.Builder().url(url).post(payload).build()
@@ -763,17 +1251,7 @@ class GoogleDriveSyncManager(private val context: Context) {
             }
         }
 
-        // 4. Fetch fresh accounts from online cloud directory
-        val cloudAccounts = fetchFirebaseAccountsCloud()
-        cloudAccounts.any { acc ->
-            val accEmail = acc.email.trim().lowercase()
-            val accUser = acc.username.trim().lowercase()
-            val accName = acc.name.trim().lowercase()
-            cleanInput == accEmail ||
-            cleanInput == accUser ||
-            cleanInput == accName ||
-            (accEmail.contains("@") && cleanInput == accEmail.substringBefore("@"))
-        }
+        false
     }
 
     private suspend fun resolveEmailForAccountInput(input: String): String = withContext(Dispatchers.IO) {
@@ -838,6 +1316,28 @@ class GoogleDriveSyncManager(private val context: Context) {
         }
     }
 
+    private fun isEmailRegisteredInFirebaseAuth(email: String, apiKey: String): Boolean {
+        if (!apiKey.startsWith("AIza") || email.isBlank()) return false
+        return try {
+            val url = "https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${SecurityHelper.urlEncode(apiKey)}"
+            val payload = JSONObject().apply {
+                put("identifier", email)
+                put("continueUri", "https://localhost")
+            }.toString().toRequestBody("application/json".toMediaType())
+            val req = Request.Builder().url(url).post(payload).build()
+            client.newCall(req).execute().use { response ->
+                val bodyStr = response.body?.string() ?: ""
+                if (response.isSuccessful && bodyStr.isNotBlank()) {
+                    JSONObject(bodyStr).optBoolean("registered", false)
+                } else {
+                    false
+                }
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun sendAutomaticPasswordResetEmail(emailOrUsername: String): Pair<String, String> = withContext(Dispatchers.IO) {
         val rawInput = emailOrUsername.trim().lowercase()
         if (rawInput.isBlank()) {
@@ -860,22 +1360,17 @@ class GoogleDriveSyncManager(private val context: Context) {
             return@withContext Pair("EMAIL_SERVICE_ERROR", resolvedEmail)
         }
 
-        // Ensure the user exists in Firebase Authentication BEFORE calling sendOobCode.
-        // With Firebase Email Enumeration Protection enabled by default, sendOobCode returns HTTP 200
-        // without sending any email if the user only existed in Firestore and wasn't created in Auth yet.
-        val provisionStatus = provisionFirebaseAuthForEmail(
-            email = resolvedEmail,
-            password = SecurityHelper.generateEphemeralPassword(),
-            apiKey = activeApiKey
-        )
-        if (provisionStatus == "OPERATION_NOT_ALLOWED") {
-            return@withContext Pair("EMAIL_AUTH_DISABLED", resolvedEmail)
-        }
-        if (provisionStatus == "RATE_LIMITED") {
-            return@withContext Pair("RATE_LIMITED", resolvedEmail)
-        }
-        if (provisionStatus != "CREATED" && provisionStatus != "EMAIL_EXISTS") {
-            return@withContext Pair("EMAIL_SERVICE_ERROR", resolvedEmail)
+        // Only call signUp if not yet registered in Firebase Auth so we don't trigger Firebase rate limits unnecessarily.
+        val alreadyRegisteredInAuth = isEmailRegisteredInFirebaseAuth(resolvedEmail, activeApiKey)
+        if (!alreadyRegisteredInAuth) {
+            val provisionStatus = provisionFirebaseAuthForEmail(
+                email = resolvedEmail,
+                password = SecurityHelper.generateEphemeralPassword(),
+                apiKey = activeApiKey
+            )
+            if (provisionStatus == "OPERATION_NOT_ALLOWED") {
+                return@withContext Pair("EMAIL_AUTH_DISABLED", resolvedEmail)
+            }
         }
 
         fun dispatchSendOob(): Pair<Boolean, String> {
@@ -913,6 +1408,343 @@ class GoogleDriveSyncManager(private val context: Context) {
 
     suspend fun sendFirebasePasswordResetEmail(email: String): String {
         return sendAutomaticPasswordResetEmail(email).first
+    }
+
+    private fun hasInAppResetAuthorityCloud(emailOrUser: String): Boolean {
+        val clean = emailOrUser.trim().lowercase()
+        if (clean.isBlank()) return false
+        if (getPassResetMethodLocal(clean) == "in_app_reset") return true
+        val key = sanitizedAccountKey(clean)
+        if (prefs.getLong("pw_reset_ts_$key", 0L) > 0L) return true
+        val idToken = getFirebaseAuthToken()
+        val variants = listOfNotNull(
+            key.takeIf { it.isNotBlank() },
+            if (clean.contains("@")) sanitizedAccountKey(clean.substringBefore("@")) else null
+        ).distinct()
+        for (v in variants) {
+            fetchFirestoreFields("users", "user_$v", idToken)?.let { f ->
+                val method = f.optJSONObject("passResetMethod")?.optString("stringValue", "") ?: ""
+                if (method == "in_app_reset") return true
+            }
+            fetchFirestoreFields("cashbooks", "useraccount_$v", idToken)?.let { f ->
+                val method = f.optJSONObject("passResetMethod")?.optString("stringValue", "") ?: ""
+                if (method == "in_app_reset") return true
+            }
+        }
+        return false
+    }
+
+    suspend fun getRecoveryProfileForAccount(emailOrUsername: String): RecoveryProfile? = withContext(Dispatchers.IO) {
+        val rawInput = emailOrUsername.trim().lowercase()
+        if (rawInput.isBlank()) return@withContext null
+
+        val resolvedEmail = resolveEmailForAccountInput(rawInput)
+        val lookupTarget = resolvedEmail.ifBlank { rawInput }
+        val directAcc = findUserAccountDirectlyCloud(lookupTarget)
+        val cloudAcc = directAcc ?: fetchFirebaseAccountsCloud().firstOrNull { acc ->
+            val e = acc.email.trim().lowercase()
+            val u = acc.username.trim().lowercase()
+            e == lookupTarget || u == rawInput || (e.contains("@") && e.substringBefore("@") == rawInput)
+        }
+        val localAcc = getGlobalAccounts().firstOrNull { acc ->
+            val e = acc.email.trim().lowercase()
+            val u = acc.username.trim().lowercase()
+            e == lookupTarget || u == rawInput || (e.contains("@") && e.substringBefore("@") == rawInput)
+        }
+        val acc = cloudAcc ?: localAcc ?: return@withContext null
+        val targetEmail = acc.email.trim().lowercase().ifBlank { resolvedEmail }
+        val targetUser = acc.username.trim().lowercase()
+        val keyTarget = targetEmail.ifBlank { targetUser.ifBlank { rawInput } }
+
+        val (localQ, localAHash, localRecGoogle) = getLocalRecoveryMetadata(keyTarget)
+        val (localRecCodeHash, localRecCodeExp) = getLocalOneTimeRecoveryCode(keyTarget)
+        var remoteTrustedDeviceId = ""
+        var remoteQ = ""
+        var remoteAHash = ""
+        var remoteRecGoogle = ""
+        var remoteRecCodeHash = ""
+        var remoteRecCodeExp = 0L
+
+        val idToken = getFirebaseAuthToken()
+        val keyVariants = listOfNotNull(
+            sanitizedAccountKey(keyTarget).takeIf { it.isNotBlank() },
+            sanitizedAccountKey(rawInput).takeIf { it.isNotBlank() }
+        ).distinct()
+        for (v in keyVariants) {
+            val fields = fetchFirestoreFields("users", "user_$v", idToken)
+                ?: fetchFirestoreFields("cashbooks", "useraccount_$v", idToken)
+            if (fields != null) {
+                if (remoteTrustedDeviceId.isBlank()) {
+                    remoteTrustedDeviceId = fields.optJSONObject("trustedDeviceId")?.optString("stringValue", "")?.trim() ?: ""
+                }
+                if (remoteQ.isBlank()) {
+                    remoteQ = fields.optJSONObject("securityQuestion")?.optString("stringValue", "")?.trim() ?: ""
+                }
+                if (remoteAHash.isBlank()) {
+                    remoteAHash = fields.optJSONObject("securityAnswerHash")?.optString("stringValue", "")?.trim() ?: ""
+                }
+                if (remoteRecGoogle.isBlank()) {
+                    remoteRecGoogle = fields.optJSONObject("recoveryGoogleEmail")?.optString("stringValue", "")?.trim()?.lowercase() ?: ""
+                }
+                if (remoteRecCodeHash.isBlank()) {
+                    val h = fields.optJSONObject("recoveryCodeHash")?.optString("stringValue", "")?.trim() ?: ""
+                    val exp = fields.optJSONObject("recoveryCodeExpiry")?.optString("integerValue", "0")?.toLongOrNull() ?: 0L
+                    if (h.isNotBlank() && exp > System.currentTimeMillis()) {
+                        remoteRecCodeHash = h
+                        remoteRecCodeExp = exp
+                    }
+                }
+            }
+        }
+
+        val appLockPrefs = context.getSharedPreferences("app_lock_prefs", Context.MODE_PRIVATE)
+        val hasAppLockPin = appLockPrefs.getBoolean("is_lock_enabled", false)
+        val trustedByDeviceId = remoteTrustedDeviceId.isNotBlank() && remoteTrustedDeviceId == getDeviceId()
+        val trustedByLocalPref = isEmailTrustedLocally(targetEmail, targetUser, rawInput)
+
+        val resolvedQ = remoteQ.ifBlank { localQ }
+        val resolvedAHash = remoteAHash.ifBlank { localAHash }
+        val resolvedRecGoogle = remoteRecGoogle.ifBlank { localRecGoogle }
+        val resolvedRecCodeHash = if (remoteRecCodeHash.isNotBlank()) remoteRecCodeHash else localRecCodeHash
+        val resolvedRecCodeExp = if (remoteRecCodeHash.isNotBlank()) remoteRecCodeExp else localRecCodeExp
+        if (resolvedQ.isNotBlank() || resolvedAHash.isNotBlank() || resolvedRecGoogle.isNotBlank()) {
+            saveLocalRecoveryMetadata(
+                identifier = keyTarget,
+                question = resolvedQ.takeIf { it.isNotBlank() },
+                answerHash = resolvedAHash.takeIf { it.isNotBlank() },
+                recoveryGoogleEmail = resolvedRecGoogle.takeIf { it.isNotBlank() }
+            )
+        }
+
+        RecoveryProfile(
+            resolvedEmail = targetEmail,
+            accountName = acc.name.ifBlank { targetUser },
+            username = targetUser,
+            isTrustedDevice = trustedByDeviceId || trustedByLocalPref,
+            securityQuestion = resolvedQ,
+            securityAnswerHash = resolvedAHash,
+            recoveryGoogleEmail = resolvedRecGoogle,
+            driveEmail = getDriveAccountEmail().trim().lowercase(),
+            hasAppLockPin = hasAppLockPin,
+            recoveryCodeHash = resolvedRecCodeHash,
+            recoveryCodeExpiry = resolvedRecCodeExp
+        )
+    }
+
+    suspend fun verifyGoogleAccountMatchForRecovery(
+        targetEmailOrUser: String,
+        googleAccessToken: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (googleAccessToken.isBlank()) {
+            return@withContext Pair(false, "Google sign-in token was empty.")
+        }
+        return@withContext try {
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/oauth2/v3/userinfo")
+                .addHeader("Authorization", "Bearer $googleAccessToken")
+                .get()
+                .build()
+            var verifiedGoogleEmail = ""
+            client.newCall(req).execute().use { res ->
+                if (res.isSuccessful) {
+                    val body = res.body?.string() ?: ""
+                    if (body.isNotBlank()) {
+                        verifiedGoogleEmail = JSONObject(body).optString("email", "").trim().lowercase()
+                    }
+                }
+            }
+            if (verifiedGoogleEmail.isBlank()) {
+                return@withContext Pair(false, "Could not read Google account email. Please try again.")
+            }
+            val profile = getRecoveryProfileForAccount(targetEmailOrUser)
+                ?: return@withContext Pair(false, "Account '$targetEmailOrUser' not found.")
+            val allowedEmails = listOf(
+                profile.resolvedEmail.trim().lowercase(),
+                profile.recoveryGoogleEmail.trim().lowercase(),
+                profile.driveEmail.trim().lowercase()
+            ).filter { it.contains("@") }
+            if (verifiedGoogleEmail in allowedEmails) {
+                Pair(true, verifiedGoogleEmail)
+            } else {
+                Pair(
+                    false,
+                    "Signed in with '$verifiedGoogleEmail', which does not match '${profile.resolvedEmail}'. Choose the matching Google account or use Fingerprint / Security Question below."
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("GoogleDriveSyncManager", "Google recovery verification error", e)
+            Pair(false, "Unable to verify Google account (${e.localizedMessage ?: "Network error"}).")
+        }
+    }
+
+    fun verifySecurityAnswerForRecovery(answer: String, storedHash: String): Boolean {
+        return SecurityHelper.verifySecurityAnswer(answer, storedHash)
+    }
+
+    suspend fun issueTrustedDeviceAutoCode(emailOrUser: String): String? = withContext(Dispatchers.IO) {
+        val profile = getRecoveryProfileForAccount(emailOrUser) ?: return@withContext null
+        if (!profile.isTrustedDevice) return@withContext null
+        val key = sanitizedAccountKey(profile.resolvedEmail.ifBlank { profile.username.ifBlank { emailOrUser } })
+        if (key.isBlank()) return@withContext null
+        val randomCode = (100000 + java.security.SecureRandom().nextInt(900000)).toString()
+        val expiryMs = System.currentTimeMillis() + 10 * 60 * 1000L
+        prefs.edit().putLong("dev_auto_exp_$key", expiryMs).commit()
+        putSecretPref("dev_auto_hash_$key", SecurityHelper.hashSecret(randomCode), commit = true)
+        randomCode
+    }
+
+    fun verifyTrustedDeviceAutoCode(emailOrUser: String, codeInput: String): Boolean {
+        val cleanCode = codeInput.trim()
+        if (cleanCode.length != 6 || !cleanCode.all { it.isDigit() }) return false
+        val cleanInput = emailOrUser.trim().lowercase()
+        val candidates = listOfNotNull(
+            sanitizedAccountKey(cleanInput).takeIf { it.isNotBlank() },
+            if (cleanInput.contains("@")) sanitizedAccountKey(cleanInput.substringBefore("@")) else null
+        ).distinct()
+        val now = System.currentTimeMillis()
+        for (key in candidates) {
+            val exp = prefs.getLong("dev_auto_exp_$key", 0L)
+            val hash = getSecretPref("dev_auto_hash_$key").trim()
+            if (hash.isNotBlank() && exp > now && SecurityHelper.verifySecret(cleanCode, hash)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    suspend fun generateOneTimeRecoveryCodeCloud(targetEmailOrUser: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanInput = targetEmailOrUser.trim().lowercase()
+        if (cleanInput.isBlank()) return@withContext Pair(false, "Invalid account")
+        val activeEmail = getEmail().trim().lowercase()
+        val isAuthorized = isSuperAdminLoggedIn() ||
+            (isUserLoggedIn() && (activeEmail == cleanInput || (activeEmail.contains("@") && activeEmail.substringBefore("@") == cleanInput)))
+        if (!isAuthorized) return@withContext Pair(false, "Sign in as Super Admin or account owner first.")
+
+        val resolvedEmail = resolveEmailForAccountInput(cleanInput).ifBlank { cleanInput }
+        val acc = findUserAccountDirectlyCloud(resolvedEmail)
+            ?: getGlobalAccounts().firstOrNull {
+                it.email.equals(resolvedEmail, true) || it.username.equals(cleanInput, true) ||
+                    (it.email.contains("@") && it.email.substringBefore("@").equals(cleanInput, true))
+            }
+            ?: return@withContext Pair(false, "Account not found")
+
+        val code = (100000 + java.security.SecureRandom().nextInt(900000)).toString()
+        val expiryMs = System.currentTimeMillis() + 30 * 60 * 1000L
+        val targetKey = acc.email.trim().lowercase().ifBlank { acc.username.trim().lowercase() }
+        saveLocalOneTimeRecoveryCode(targetKey, SecurityHelper.hashSecret(code), expiryMs)
+        syncUserToMasterCloud(acc)
+        Pair(true, code)
+    }
+
+    fun verifyOneTimeRecoveryCode(codeInput: String, profile: RecoveryProfile): Boolean {
+        val clean = codeInput.trim()
+        if (clean.length != 6 || !clean.all { it.isDigit() }) return false
+        if (profile.recoveryCodeHash.isBlank() || profile.recoveryCodeExpiry <= System.currentTimeMillis()) return false
+        return SecurityHelper.verifySecret(clean, profile.recoveryCodeHash)
+    }
+
+    suspend fun completeVerifiedPasswordResetCloud(
+        emailOrUser: String,
+        newPass: String,
+        verifiedBy: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanInput = emailOrUser.trim().lowercase()
+        val trimmedNewPass = newPass.trim()
+        if (cleanInput.isBlank() || trimmedNewPass.length < 6) {
+            return@withContext Pair(false, "Password must be at least 6 characters.")
+        }
+        if (cleanInput == "admin" || cleanInput == "superadmin" || cleanInput == "admin@cashbook.com") {
+            return@withContext Pair(false, "Use Super Admin Access to reset the Master Password.")
+        }
+
+        val resolvedEmail = resolveEmailForAccountInput(cleanInput).ifBlank { cleanInput }
+        val directAcc = findUserAccountDirectlyCloud(resolvedEmail)
+        val existingAcc = directAcc
+            ?: fetchFirebaseAccountsCloud().firstOrNull {
+                it.email.equals(resolvedEmail, true) || it.username.equals(cleanInput, true) ||
+                    (it.email.contains("@") && it.email.substringBefore("@").equals(cleanInput, true))
+            }
+            ?: getGlobalAccounts().firstOrNull {
+                it.email.equals(resolvedEmail, true) || it.username.equals(cleanInput, true) ||
+                    (it.email.contains("@") && it.email.substringBefore("@").equals(cleanInput, true))
+            }
+            ?: return@withContext Pair(false, "Account '$emailOrUser' not found.")
+
+        val hashedPass = SecurityHelper.hashSecret(trimmedNewPass)
+        val updatedAcc = existingAcc.copy(pass = hashedPass)
+        val targetKey = updatedAcc.email.trim().lowercase().ifBlank { updatedAcc.username.trim().lowercase() }
+
+        // Clear one-time codes immediately upon successful password reset
+        saveLocalOneTimeRecoveryCode(targetKey, "", 0L)
+        val keySan = sanitizedAccountKey(targetKey)
+        if (keySan.isNotBlank()) {
+            prefs.edit().remove("dev_auto_exp_$keySan").commit()
+            putSecretPref("dev_auto_hash_$keySan", "", commit = true)
+        }
+
+        setPassResetMethodLocal(targetKey, "in_app_reset")
+        registerUser(updatedAcc.name, updatedAcc.email, updatedAcc.username, hashedPass)
+        val cloudSaved = syncUserToMasterCloud(updatedAcc)
+        val msg = if (cloudSaved) {
+            "Password reset via $verifiedBy and synced to Cloud!"
+        } else {
+            "Password reset via $verifiedBy! Cloud will sync automatically when connected."
+        }
+        Pair(true, msg)
+    }
+
+    fun getCurrentUserRecoveryOptions(): Triple<String, Boolean, String> {
+        val email = getEmail().trim().lowercase()
+        val user = (prefs.getString("username", "") ?: "").trim().lowercase()
+        val key = email.ifBlank { user }
+        if (key.isBlank() || key.endsWith(".local")) return Triple("", false, "")
+        val (q, aHash, recGoogle) = getLocalRecoveryMetadata(key)
+        return Triple(q, aHash.isNotBlank(), recGoogle)
+    }
+
+    suspend fun saveUserRecoveryOptionsCloud(
+        securityQuestion: String,
+        securityAnswer: String,
+        recoveryGoogleEmail: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (!isUserLoggedIn()) return@withContext Pair(false, "Please sign in first.")
+        val email = getEmail().trim().lowercase()
+        val username = (prefs.getString("username", "") ?: "").trim().lowercase()
+        val key = email.ifBlank { username }
+        if (key.isBlank() || key.endsWith(".local")) {
+            return@withContext Pair(false, "Cloud account required for backup recovery options.")
+        }
+        val cleanQ = securityQuestion.trim()
+        val cleanA = securityAnswer.trim()
+        val cleanGoogle = recoveryGoogleEmail.trim().lowercase()
+        if (cleanGoogle.isNotBlank() && !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanGoogle).matches()) {
+            return@withContext Pair(false, "Please enter a valid Backup Google email address.")
+        }
+        val existingMeta = getLocalRecoveryMetadata(key)
+        val effectiveHash = when {
+            cleanA.isNotBlank() -> SecurityHelper.hashSecurityAnswer(cleanA)
+            else -> existingMeta.second
+        }
+        if (cleanQ.isNotBlank() && effectiveHash.isBlank()) {
+            return@withContext Pair(false, "Please enter a Security Answer for your question.")
+        }
+        saveLocalRecoveryMetadata(
+            identifier = key,
+            question = cleanQ.ifBlank { existingMeta.first },
+            answerHash = effectiveHash,
+            recoveryGoogleEmail = cleanGoogle
+        )
+        val currentAcc = RegisteredAccount(
+            name = getName(),
+            email = email,
+            username = username,
+            pass = getSecretPref("user_password")
+        )
+        val synced = syncUserToMasterCloud(currentAcc)
+        Pair(
+            true,
+            if (synced) "Backup recovery options saved & synced to Cloud!" else "Backup recovery options saved on this device!"
+        )
     }
 
     fun registerUserOffline(name: String, email: String, username: String, pass: String): Pair<Boolean, String> {
@@ -1242,6 +2074,7 @@ class GoogleDriveSyncManager(private val context: Context) {
                             val name = matched?.name?.ifBlank { null }
                                 ?: username.replaceFirstChar { it.uppercase() }
                             val hashedPass = SecurityHelper.hashSecret(cleanPass)
+                            setPassResetMethodLocal(resEmail, "")
                             registerUser(name, resEmail, username, hashedPass)
                             syncUserToMasterCloud(RegisteredAccount(name, resEmail, username, hashedPass))
                             return@withContext true
@@ -1265,12 +2098,12 @@ class GoogleDriveSyncManager(private val context: Context) {
             }
             if (passMatches) {
                 if (firebaseAuthRejectedPassword && !isAdminMatch && cleanPass.length >= 6 && matched.email.contains("@")) {
-                    // With Email Enumeration Protection, signInWithPassword returns INVALID_LOGIN_CREDENTIALS both
-                    // when the user isn't in Firebase Auth yet AND when they reset their password via email link.
-                    // Trying signUp distinguishes the two: CREATED = legacy Firestore user migrated; EMAIL_EXISTS = stale password rejected.
-                    val migrateStatus = provisionFirebaseAuthForEmail(matched.email.trim().lowercase(), cleanPass, activeApiKey)
-                    if (migrateStatus == "EMAIL_EXISTS") {
-                        return@withContext false
+                    val hasInAppReset = hasInAppResetAuthorityCloud(matched.email.ifBlank { cleanInput })
+                    if (!hasInAppReset) {
+                        val migrateStatus = provisionFirebaseAuthForEmail(matched.email.trim().lowercase(), cleanPass, activeApiKey)
+                        if (migrateStatus == "EMAIL_EXISTS") {
+                            return@withContext false
+                        }
                     }
                 } else if (firebaseAuthRejectedPassword) {
                     return@withContext false
@@ -1469,6 +2302,52 @@ class GoogleDriveSyncManager(private val context: Context) {
         return true
     }
 
+    suspend fun syncSuperAdminAccountCloudOnly(plainPass: String): Boolean = withContext(Dispatchers.IO) {
+        val trimmed = plainPass.trim()
+        if (trimmed.length < 6) return@withContext false
+        val hashed = SecurityHelper.hashSecret(trimmed)
+        val adminAcc = RegisteredAccount("Super Admin", "admin@cashbook.com", "admin", hashed)
+        syncUserToMasterCloud(adminAcc)
+    }
+
+    fun replaceGlobalAccounts(accounts: List<RegisteredAccount>) {
+        val deduped = mutableListOf<RegisteredAccount>()
+        accounts.forEach { acc ->
+            val cleanEmail = acc.email.trim().lowercase()
+            val cleanUser = acc.username.trim().lowercase()
+            if ((cleanEmail.isNotBlank() || cleanUser.isNotBlank()) &&
+                !cleanEmail.endsWith(".local") && cleanUser != "offline_user"
+            ) {
+                val idx = deduped.indexOfFirst {
+                    (cleanEmail.isNotBlank() && it.email.trim().lowercase() == cleanEmail) ||
+                        (cleanUser.isNotBlank() && it.username.trim().lowercase() == cleanUser)
+                }
+                val normalizedPass = if (acc.pass.isNotBlank()) SecurityHelper.hashSecret(acc.pass) else ""
+                if (idx >= 0) {
+                    val cur = deduped[idx]
+                    deduped[idx] = RegisteredAccount(
+                        name = acc.name.ifBlank { cur.name },
+                        email = acc.email.ifBlank { cur.email },
+                        username = acc.username.ifBlank { cur.username },
+                        pass = normalizedPass.ifBlank { cur.pass }
+                    )
+                } else {
+                    deduped.add(acc.copy(pass = normalizedPass))
+                }
+            }
+        }
+        val arr = JSONArray()
+        deduped.forEach { acc ->
+            arr.put(JSONObject().apply {
+                put("name", acc.name)
+                put("email", acc.email)
+                put("username", acc.username)
+                put("pass", acc.pass)
+            })
+        }
+        putSecretPref("registered_accounts_json", arr.toString(), commit = true)
+    }
+
     fun saveGlobalAccounts(accounts: List<RegisteredAccount>) {
         val existingList = mutableListOf<RegisteredAccount>()
         val jsonStr = getSecretPref("registered_accounts_json").ifBlank { "[]" }
@@ -1605,6 +2484,10 @@ class GoogleDriveSyncManager(private val context: Context) {
             .putBoolean("is_super_admin", isSuperAdmin)
             .commit()
         putSecretPref("user_password", effectiveStoredPass, commit = true)
+        if (!isSuperAdmin && !finalEmail.endsWith(".local", ignoreCase = true)) {
+            markEmailTrustedOnThisDevice(finalEmail)
+            markEmailTrustedOnThisDevice(trimmedUser)
+        }
     }
 
     fun registerCustomUser(name: String, email: String, username: String, pass: String) = registerUser(name, email, username, pass)

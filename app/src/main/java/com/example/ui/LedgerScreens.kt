@@ -17175,11 +17175,68 @@ fun OnboardingSetupScreen(
 
     // Forgot / Reset Password Fields
     var forgotUserOrEmail by remember { mutableStateOf("") }
-    var resetStep by remember { mutableIntStateOf(1) } // 1: Email Lookup, 2: Automatic Reset Email Confirmation
+    var resetStep by remember { mutableIntStateOf(1) } // 1: Lookup, 2: Email Sent or Alternative Methods, 3: Set New Password
     var resetDispatchStatus by remember { mutableStateOf("") }
     var resetDeliveryTarget by remember { mutableStateOf("") }
     var otpError by remember { mutableStateOf("") }
     var isDispatchingReset by remember { mutableStateOf(false) }
+    var recoveryProfile by remember { mutableStateOf<RecoveryProfile?>(null) }
+    var verifiedMethodLabel by remember { mutableStateOf("") }
+    var isLoadingRecoveryMethods by remember { mutableStateOf(false) }
+    var isVerifyingGoogle by remember { mutableStateOf(false) }
+    var securityAnswerInput by remember { mutableStateOf("") }
+    var devicePinInput by remember { mutableStateOf("") }
+    var trustedAutoCode by remember { mutableStateOf("") }
+    var trustedAutoCodeInput by remember { mutableStateOf("") }
+    var isIssuingAutoCode by remember { mutableStateOf(false) }
+    var oneTimeRecoveryCodeInput by remember { mutableStateOf("") }
+    var recoveryNewPass by remember { mutableStateOf("") }
+    var recoveryConfirmPass by remember { mutableStateOf("") }
+    var recoveryPassVisible by remember { mutableStateOf(false) }
+    var isSavingRecoveryPass by remember { mutableStateOf(false) }
+
+    val handleGoogleRecoveryToken: (String) -> Unit = { accessToken ->
+        val target = (recoveryProfile?.resolvedEmail ?: forgotUserOrEmail).trim()
+        isVerifyingGoogle = true
+        otpError = ""
+        coroutineScope.launch {
+            val (matched, info) = viewModel.verifyGoogleRecoveryToken(target, accessToken)
+            isVerifyingGoogle = false
+            if (matched) {
+                verifiedMethodLabel = "Google Account ($info)"
+                resetStep = 3
+                Toast.makeText(context, "Google account verified! Set your new password.", Toast.LENGTH_SHORT).show()
+            } else {
+                otpError = info
+            }
+        }
+    }
+
+    val recoveryGoogleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        try {
+            val authRes = Identity.getAuthorizationClient(context)
+                .getAuthorizationResultFromIntent(activityResult.data)
+            val token = authRes.accessToken
+            if (!token.isNullOrBlank()) {
+                handleGoogleRecoveryToken(token)
+            } else {
+                isVerifyingGoogle = false
+                otpError = "Google verification did not return an account token."
+            }
+        } catch (e: ApiException) {
+            isVerifyingGoogle = false
+            otpError = if (e.statusCode == CommonStatusCodes.CANCELED) {
+                "Google verification cancelled."
+            } else {
+                "Google verification failed (${e.statusCode}). Try Fingerprint, Security Question, or Super Admin below."
+            }
+        } catch (e: Exception) {
+            isVerifyingGoogle = false
+            otpError = "Google verification unavailable on this device. Try another method below."
+        }
+    }
 
     var showOAuthDialogInWelcome by remember { mutableStateOf(false) }
     var logoTapCount by remember { mutableIntStateOf(0) }
@@ -17197,6 +17254,7 @@ fun OnboardingSetupScreen(
     var isEmailAlreadyRegistered by remember { mutableStateOf(false) }
     LaunchedEffect(userEmail, isValidEmailFormat, authStateVersion) {
         if (isValidEmailFormat) {
+            delay(550L)
             val trimmed = userEmail.trim()
             val local = viewModel.checkEmailExists(trimmed)
             isEmailAlreadyRegistered = local
@@ -17207,20 +17265,6 @@ fun OnboardingSetupScreen(
         } else {
             isEmailAlreadyRegistered = false
             viewModel.checkPendingInvitesForEmail("")
-        }
-    }
-
-    var isForgotAccountFound by remember { mutableStateOf(false) }
-    LaunchedEffect(forgotUserOrEmail) {
-        val trimmed = forgotUserOrEmail.trim()
-        if (trimmed.length >= 3) {
-            val local = viewModel.checkEmailExists(trimmed)
-            isForgotAccountFound = local
-            if (!local) {
-                isForgotAccountFound = viewModel.checkEmailExistsCloud(trimmed)
-            }
-        } else {
-            isForgotAccountFound = false
         }
     }
 
@@ -18103,7 +18147,9 @@ fun OnboardingSetupScreen(
                     Text("Already have an account? Sign In", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                 }
             } else {
-                // --- FORGOT / RESET PASSWORD MODE ---
+                // --- FORGOT / RESET PASSWORD MODE (MULTI-METHOD) ---
+                val biometricSupported = remember(context) { canAuthenticateBiometric(context) }
+
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -18117,10 +18163,14 @@ fun OnboardingSetupScreen(
                         textAlign = TextAlign.Center
                     )
                     Text(
-                        text = if (resetStep == 1) {
-                            "Enter your registered email or username to receive an automatic password reset email"
-                        } else {
-                            "Check your email inbox to finish resetting your password"
+                        text = when (resetStep) {
+                            1 -> "Enter your registered email or username to recover access"
+                            2 -> if (resetDispatchStatus == "SENT_EMAIL") {
+                                "Check your email inbox, or use another verification method below"
+                            } else {
+                                "Choose a verification method below to reset your password right now"
+                            }
+                            else -> "Verification complete — create your new password"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(
                             color = Color(0xFF64748B),
@@ -18151,7 +18201,9 @@ fun OnboardingSetupScreen(
                                 placeholder = { Text("e.g. name@example.com") },
                                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = GreenIn) },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("forgot_email_input"),
                                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
                             )
 
@@ -18179,11 +18231,24 @@ fun OnboardingSetupScreen(
                                     if (target.isBlank()) {
                                         otpError = "Please enter your registered Email Address or Username."
                                     } else if (cleanTarget == "admin" || cleanTarget == "superadmin" || cleanTarget == "admin@cashbook.com") {
-                                        otpError = "Super Admin Master Password cannot be reset via user email recovery."
+                                        otpError = "Tap the CashBook logo 5 times and use 'Forgot Master Password? Reset' for Super Admin."
                                     } else {
                                         isDispatchingReset = true
                                         coroutineScope.launch {
                                             otpError = ""
+                                            val profile = viewModel.getRecoveryProfileForAccount(target)
+                                            recoveryProfile = profile
+                                            if (!isOnline) {
+                                                isDispatchingReset = false
+                                                if (profile == null) {
+                                                    otpError = "Account '$target' not found on this device. Connect to internet or check your email."
+                                                    return@launch
+                                                }
+                                                resetDispatchStatus = "OFFLINE"
+                                                resetDeliveryTarget = profile.resolvedEmail.ifBlank { target }
+                                                resetStep = 2
+                                                return@launch
+                                            }
                                             val (firebaseResult, resolvedEmail) = syncManager.sendAutomaticPasswordResetEmail(target)
                                             isDispatchingReset = false
                                             if (firebaseResult == "EMAIL_NOT_FOUND") {
@@ -18209,22 +18274,69 @@ fun OnboardingSetupScreen(
                                         }
                                     }
                                 },
-                                enabled = !isDispatchingReset,
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                enabled = !isDispatchingReset && !isLoadingRecoveryMethods,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("forgot_send_email_btn"),
                                 colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 if (isDispatchingReset) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Sending Email...", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text("Checking...", color = Color.White, fontWeight = FontWeight.Bold)
                                 } else {
                                     Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Send Automatic Reset Email", color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text(if (isOnline) "Send Automatic Reset Email" else "Recover on This Device", color = Color.White, fontWeight = FontWeight.Bold)
                                 }
                             }
-                        } else {
+
+                            OutlinedButton(
+                                onClick = {
+                                    val target = forgotUserOrEmail.trim()
+                                    val cleanTarget = target.lowercase()
+                                    if (target.isBlank()) {
+                                        otpError = "Enter your registered Email or Username first."
+                                    } else if (cleanTarget == "admin" || cleanTarget == "superadmin" || cleanTarget == "admin@cashbook.com") {
+                                        onOpenSuperAdminSecretLogin()
+                                    } else {
+                                        isLoadingRecoveryMethods = true
+                                        otpError = ""
+                                        coroutineScope.launch {
+                                            val profile = viewModel.getRecoveryProfileForAccount(target)
+                                            isLoadingRecoveryMethods = false
+                                            if (profile == null) {
+                                                otpError = "No account found registered for '$target'. Check your email or Sign Up."
+                                            } else {
+                                                recoveryProfile = profile
+                                                resetDispatchStatus = "OTHER_METHODS"
+                                                resetDeliveryTarget = if (target.contains("@")) target else SecurityHelper.maskEmail(profile.resolvedEmail)
+                                                resetStep = 2
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !isDispatchingReset && !isLoadingRecoveryMethods,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("forgot_other_methods_btn"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.5f))
+                            ) {
+                                if (isLoadingRecoveryMethods) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = GreenIn)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Loading Methods...", color = GreenIn, fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = GreenIn, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Use Other Recovery Methods", color = GreenIn, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        } else if (resetStep == 2) {
                             val isEmailSent = resetDispatchStatus == "SENT_EMAIL"
                             val displayTarget = resetDeliveryTarget.ifBlank { forgotUserOrEmail.trim() }
                             Surface(
@@ -18247,8 +18359,10 @@ fun OnboardingSetupScreen(
                                     Text(
                                         text = when {
                                             isEmailSent -> "Password Reset Email Sent"
-                                            resetDispatchStatus == "RATE_LIMITED" -> "Please Wait Before Retrying"
-                                            else -> "Password Reset Unavailable"
+                                            resetDispatchStatus == "RATE_LIMITED" -> "Email Reset Temporarily Limited"
+                                            resetDispatchStatus == "OFFLINE" -> "Offline Device Recovery"
+                                            resetDispatchStatus == "OTHER_METHODS" -> "Alternative Recovery Methods"
+                                            else -> "Email Reset Service Unavailable"
                                         },
                                         fontWeight = FontWeight.Bold,
                                         color = if (isEmailSent) Color(0xFF166534) else Color(0xFF92400E),
@@ -18257,14 +18371,474 @@ fun OnboardingSetupScreen(
                                     )
                                     Text(
                                         text = when {
-                                            isEmailSent -> "A password reset link was sent to $displayTarget. Open the link in your inbox or spam folder to set a new password, then return here to Sign In."
-                                            resetDispatchStatus == "RATE_LIMITED" -> "Too many password reset requests were sent recently. Please wait a few minutes and check your inbox or spam folder for $displayTarget."
-                                            else -> "Password reset could not be sent right now. Please check your internet connection and try again."
+                                            isEmailSent -> "A reset link was sent to $displayTarget. Check your inbox/spam folder, or use another option below if it does not arrive."
+                                            resetDispatchStatus == "RATE_LIMITED" -> "Email reset limit reached for $displayTarget. You don't need to wait — use any instant recovery method below."
+                                            resetDispatchStatus == "OFFLINE" -> "Verify on this device to reset password for $displayTarget without internet."
+                                            resetDispatchStatus == "OTHER_METHODS" -> "Verify your identity for $displayTarget using any method below."
+                                            else -> "Email reset could not be sent right now. Use an instant alternative method below."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFF334155),
                                         textAlign = TextAlign.Center
                                     )
+                                }
+                            }
+
+                            if (isEmailSent) {
+                                OutlinedButton(
+                                    onClick = { resetDispatchStatus = "OTHER_METHODS" },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.5f))
+                                ) {
+                                    Text("Didn't get email? Use Other Methods", color = GreenIn, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else {
+                                if (otpError.isNotBlank()) {
+                                    Surface(
+                                        color = Color(0xFFFEF2F2),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = Color(0xFFDC2626))
+                                            Text(otpError, style = MaterialTheme.typography.bodySmall, color = Color(0xFF991B1B))
+                                        }
+                                    }
+                                }
+
+                                // Option 1: Trusted Device In-App Auto Code / Fingerprint / App Lock PIN
+                                val profile = recoveryProfile
+                                val canUseDeviceVerification = profile != null && (profile.isTrustedDevice || profile.hasAppLockPin)
+                                if (canUseDeviceVerification) {
+                                    Surface(
+                                        color = Color(0xFFF0FDF4),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = GreenIn, modifier = Modifier.size(20.dp))
+                                                Text("Verify on This Trusted Device", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = Color(0xFF166534))
+                                            }
+                                            if (profile.isTrustedDevice) {
+                                                Text(
+                                                    text = "This device was previously verified for your account. Get an instant 6-digit code in-app — works without email or internet.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = Color(0xFF166534)
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        val target = (profile.resolvedEmail.ifBlank { forgotUserOrEmail }).trim()
+                                                        isIssuingAutoCode = true
+                                                        otpError = ""
+                                                        coroutineScope.launch {
+                                                            val issued = viewModel.issueTrustedDeviceAutoCode(target)
+                                                            isIssuingAutoCode = false
+                                                            if (!issued.isNullOrBlank()) {
+                                                                trustedAutoCode = issued
+                                                                trustedAutoCodeInput = issued
+                                                                Toast.makeText(context, "In-App Auto Code ready: $issued", Toast.LENGTH_SHORT).show()
+                                                            } else {
+                                                                otpError = "This device is not marked as trusted for '$displayTarget'."
+                                                            }
+                                                        }
+                                                    },
+                                                    enabled = !isIssuingAutoCode,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp)
+                                                        .testTag("forgot_get_auto_code_btn"),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    if (isIssuingAutoCode) {
+                                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text("Generating Code...", color = Color.White, fontWeight = FontWeight.Bold)
+                                                    } else {
+                                                        Icon(Icons.Default.VpnKey, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            if (trustedAutoCode.isBlank()) "Get In-App Auto Code" else "Regenerate In-App Auto Code",
+                                                            color = Color.White,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                                if (trustedAutoCode.isNotBlank()) {
+                                                    Surface(
+                                                        color = Color.White,
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.4f)),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier.padding(12.dp),
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            Text(
+                                                                "In-App Auto Code (valid 10 min)",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = Color(0xFF166534)
+                                                            )
+                                                            Text(
+                                                                trustedAutoCode,
+                                                                style = MaterialTheme.typography.headlineMedium.copy(
+                                                                    fontWeight = FontWeight.ExtraBold,
+                                                                    fontFamily = FontFamily.Monospace,
+                                                                    letterSpacing = 4.sp
+                                                                ),
+                                                                color = GreenIn
+                                                            )
+                                                        }
+                                                    }
+                                                    OutlinedTextField(
+                                                        value = trustedAutoCodeInput,
+                                                        onValueChange = {
+                                                            if (it.length <= 6 && it.all { ch -> ch.isDigit() }) {
+                                                                trustedAutoCodeInput = it
+                                                                otpError = ""
+                                                            }
+                                                        },
+                                                        label = { Text("Enter 6-Digit Auto Code") },
+                                                        singleLine = true,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .testTag("forgot_auto_code_input"),
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    )
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val target = (profile.resolvedEmail.ifBlank { forgotUserOrEmail }).trim()
+                                                            if (viewModel.verifyTrustedDeviceAutoCode(target, trustedAutoCodeInput)) {
+                                                                verifiedMethodLabel = "Trusted Device Auto Code"
+                                                                resetStep = 3
+                                                                otpError = ""
+                                                            } else {
+                                                                otpError = "Invalid or expired 6-digit Auto Code. Tap 'Get In-App Auto Code' again."
+                                                            }
+                                                        },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(48.dp)
+                                                            .testTag("forgot_verify_auto_code_btn"),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        border = BorderStroke(1.dp, GreenIn)
+                                                    ) {
+                                                        Text("Verify Auto Code & Reset", fontWeight = FontWeight.Bold, color = GreenIn)
+                                                    }
+                                                }
+                                            }
+                                            if (biometricSupported && profile.isTrustedDevice) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        otpError = ""
+                                                        launchBiometricUnlockPrompt(
+                                                            context = context,
+                                                            title = "Verify Identity",
+                                                            subtitle = "Scan fingerprint to reset password for $displayTarget",
+                                                            onSuccess = {
+                                                                verifiedMethodLabel = "Device Fingerprint"
+                                                                resetStep = 3
+                                                                Toast.makeText(context, "Fingerprint verified! Enter a new password.", Toast.LENGTH_SHORT).show()
+                                                            },
+                                                            onError = { err -> otpError = err }
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp)
+                                                        .testTag("forgot_biometric_verify_btn"),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = GreenIn, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("Verify Fingerprint to Reset", color = GreenIn, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            if (profile.hasAppLockPin) {
+                                                OutlinedTextField(
+                                                    value = devicePinInput,
+                                                    onValueChange = {
+                                                        if (it.length <= 4 && it.all { ch -> ch.isDigit() }) {
+                                                            devicePinInput = it
+                                                            otpError = ""
+                                                        }
+                                                    },
+                                                    label = { Text("App Lock 4-Digit PIN") },
+                                                    placeholder = { Text("Enter 4-digit PIN") },
+                                                    visualTransformation = PasswordVisualTransformation(),
+                                                    singleLine = true,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        if (viewModel.verifyCurrentPin(devicePinInput)) {
+                                                            verifiedMethodLabel = "App Lock PIN"
+                                                            resetStep = 3
+                                                            otpError = ""
+                                                        } else {
+                                                            otpError = "Incorrect 4-digit App Lock PIN."
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Text("Verify App Lock PIN", fontWeight = FontWeight.SemiBold, color = GreenIn)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Option 2: Verify with Google Account (Online)
+                                if (isOnline) {
+                                    Surface(
+                                        color = Color(0xFFF8FAFC),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                                Text("Verify with Google Account", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = Color(0xFF0F172A))
+                                            }
+                                            Text(
+                                                text = if (!profile?.recoveryGoogleEmail.isNullOrBlank()) {
+                                                    "Confirm using your Gmail or backup Google email (${SecurityHelper.maskEmail(profile?.recoveryGoogleEmail ?: "")}) — no reset email needed."
+                                                } else {
+                                                    "Sign in with the matching Google account (or linked Drive Google account) — works even when email resets are limited."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFF475569)
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val activity = context.findFragmentActivity()
+                                                    if (activity == null) {
+                                                        otpError = "Google verification prompt unavailable in this window."
+                                                    } else {
+                                                        isVerifyingGoogle = true
+                                                        otpError = ""
+                                                        val req = AuthorizationRequest.builder()
+                                                            .setRequestedScopes(GoogleDriveSyncManager.RECOVERY_GOOGLE_SCOPES)
+                                                            .build()
+                                                        Identity.getAuthorizationClient(activity)
+                                                            .authorize(req)
+                                                            .addOnSuccessListener { result ->
+                                                                if (result.hasResolution()) {
+                                                                    val pendingIntent = result.pendingIntent
+                                                                    if (pendingIntent != null) {
+                                                                        recoveryGoogleLauncher.launch(
+                                                                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                                                                        )
+                                                                    } else {
+                                                                        isVerifyingGoogle = false
+                                                                        otpError = "Google sign-in screen unavailable."
+                                                                    }
+                                                                } else if (!result.accessToken.isNullOrBlank()) {
+                                                                    handleGoogleRecoveryToken(result.accessToken!!)
+                                                                } else {
+                                                                    isVerifyingGoogle = false
+                                                                    otpError = "No Google account token returned."
+                                                                }
+                                                            }
+                                                            .addOnFailureListener {
+                                                                isVerifyingGoogle = false
+                                                                otpError = "Google Account verification unavailable right now. Use Fingerprint, Security Question, or Super Admin below."
+                                                            }
+                                                    }
+                                                },
+                                                enabled = !isVerifyingGoogle,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp)
+                                                    .testTag("forgot_google_verify_btn"),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                if (isVerifyingGoogle) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("Verifying Google Account...")
+                                                } else {
+                                                    Icon(Icons.Rounded.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("Verify with Google Account", fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Option 3: Answer Cloud / Device Security Question
+                                if (profile != null && profile.securityQuestion.isNotBlank() && profile.securityAnswerHash.isNotBlank()) {
+                                    Surface(
+                                        color = Color(0xFFF8FAFC),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Icon(Icons.Rounded.HelpOutline, contentDescription = null, tint = GreenIn, modifier = Modifier.size(20.dp))
+                                                Text("Answer Recovery Security Question", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = Color(0xFF0F172A))
+                                            }
+                                            Text(
+                                                text = profile.securityQuestion,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFF1E293B)
+                                            )
+                                            OutlinedTextField(
+                                                value = securityAnswerInput,
+                                                onValueChange = {
+                                                    securityAnswerInput = it
+                                                    otpError = ""
+                                                },
+                                                label = { Text("Your Security Answer") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("forgot_security_answer_input"),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    if (viewModel.verifySecurityAnswerForRecovery(securityAnswerInput, profile.securityAnswerHash)) {
+                                                        verifiedMethodLabel = "Security Question"
+                                                        resetStep = 3
+                                                        otpError = ""
+                                                    } else {
+                                                        otpError = "Security answer does not match. Please try again."
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp)
+                                                    .testTag("forgot_security_verify_btn"),
+                                                colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text("Verify Security Answer", color = Color.White, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Option 3b: One-Time 6-Digit Recovery Code (from Super Admin WhatsApp or Settings Backup)
+                                if (profile != null) {
+                                    Surface(
+                                        color = Color(0xFFF8FAFC),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Icon(Icons.Default.VpnKey, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(20.dp))
+                                                Text("Enter 6-Digit Recovery Code", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = Color(0xFF0F172A))
+                                            }
+                                            Text(
+                                                text = "Have a 6-digit recovery code sent by Super Admin (via WhatsApp) or saved from your Settings backup?",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color(0xFF475569)
+                                            )
+                                            OutlinedTextField(
+                                                value = oneTimeRecoveryCodeInput,
+                                                onValueChange = {
+                                                    if (it.length <= 6 && it.all { ch -> ch.isDigit() }) {
+                                                        oneTimeRecoveryCodeInput = it
+                                                        otpError = ""
+                                                    }
+                                                },
+                                                label = { Text("6-Digit Recovery Code") },
+                                                placeholder = { Text("e.g. 482915") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("forgot_one_time_code_input"),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (viewModel.verifyOneTimeRecoveryCode(oneTimeRecoveryCodeInput, profile)) {
+                                                        verifiedMethodLabel = "One-Time Recovery Code"
+                                                        resetStep = 3
+                                                        otpError = ""
+                                                    } else {
+                                                        otpError = "Invalid or expired 6-digit recovery code. Request a fresh code from Super Admin."
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp)
+                                                    .testTag("forgot_verify_one_time_code_btn"),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text("Verify 6-Digit Recovery Code", fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Option 4: Super Admin Instant Reset (for account owners / device admins)
+                                Surface(
+                                    color = Color(0xFFF8FAFC),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = Color(0xFF475569), modifier = Modifier.size(20.dp))
+                                            Text("Reset via Super Admin", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = Color(0xFF0F172A))
+                                        }
+                                        Text(
+                                            text = "App owner / Admin? Unlock Super Admin Access and update this user's password in Manage Users.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF475569)
+                                        )
+                                        OutlinedButton(
+                                            onClick = onOpenSuperAdminSecretLogin,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("forgot_super_admin_btn"),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Open Super Admin Access", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
 
@@ -18274,10 +18848,139 @@ fun OnboardingSetupScreen(
                                     resetDispatchStatus = ""
                                     resetDeliveryTarget = ""
                                     otpError = ""
+                                    securityAnswerInput = ""
+                                    devicePinInput = ""
+                                    trustedAutoCode = ""
+                                    trustedAutoCodeInput = ""
+                                    oneTimeRecoveryCodeInput = ""
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("Try Another Email / Username", color = Color(0xFF64748B), style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else {
+                            // Step 3: Set New Password after alternative verification succeeded
+                            val displayTarget = resetDeliveryTarget.ifBlank { forgotUserOrEmail.trim() }
+                            Surface(
+                                color = Color(0xFFF0FDF4),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFFBBF7D0)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = GreenIn, modifier = Modifier.size(24.dp))
+                                    Column {
+                                        Text("Identity Verified", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge, color = Color(0xFF166534))
+                                        Text(
+                                            text = "$displayTarget • via $verifiedMethodLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF166534)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (otpError.isNotBlank()) {
+                                Surface(
+                                    color = Color(0xFFFEF2F2),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = Color(0xFFDC2626))
+                                        Text(otpError, style = MaterialTheme.typography.bodySmall, color = Color(0xFF991B1B))
+                                    }
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = recoveryNewPass,
+                                onValueChange = {
+                                    recoveryNewPass = it
+                                    otpError = ""
+                                },
+                                label = { Text("New Password (min 6 chars)") },
+                                leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null, tint = GreenIn) },
+                                trailingIcon = {
+                                    IconButton(onClick = { recoveryPassVisible = !recoveryPassVisible }) {
+                                        Icon(
+                                            if (recoveryPassVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                            contentDescription = "Toggle password"
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (recoveryPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("forgot_new_password_input"),
+                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
+                            )
+
+                            OutlinedTextField(
+                                value = recoveryConfirmPass,
+                                onValueChange = {
+                                    recoveryConfirmPass = it
+                                    otpError = ""
+                                },
+                                label = { Text("Confirm New Password") },
+                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = GreenIn) },
+                                visualTransformation = if (recoveryPassVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("forgot_confirm_password_input"),
+                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = GreenIn, focusedLabelColor = GreenIn)
+                            )
+
+                            Button(
+                                onClick = {
+                                    val p1 = recoveryNewPass.trim()
+                                    val p2 = recoveryConfirmPass.trim()
+                                    when {
+                                        p1.length < 6 -> otpError = "Password must be at least 6 characters."
+                                        p1 != p2 -> otpError = "Passwords do not match."
+                                        else -> {
+                                            isSavingRecoveryPass = true
+                                            otpError = ""
+                                            coroutineScope.launch {
+                                                val target = recoveryProfile?.resolvedEmail?.ifBlank { forgotUserOrEmail.trim() }
+                                                    ?: forgotUserOrEmail.trim()
+                                                val (ok, msg) = viewModel.completeVerifiedPasswordReset(target, p1, verifiedMethodLabel)
+                                                isSavingRecoveryPass = false
+                                                if (ok) {
+                                                    authStateVersion++
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                } else {
+                                                    otpError = msg
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                enabled = !isSavingRecoveryPass,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("forgot_save_new_password_btn"),
+                                colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                if (isSavingRecoveryPass) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Saving Password...", color = Color.White, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Text("Save New Password & Sign In", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
 
@@ -18289,6 +18992,15 @@ fun OnboardingSetupScreen(
                                 resetDispatchStatus = ""
                                 resetDeliveryTarget = ""
                                 otpError = ""
+                                recoveryProfile = null
+                                verifiedMethodLabel = ""
+                                securityAnswerInput = ""
+                                devicePinInput = ""
+                                trustedAutoCode = ""
+                                trustedAutoCodeInput = ""
+                                oneTimeRecoveryCodeInput = ""
+                                recoveryNewPass = ""
+                                recoveryConfirmPass = ""
                                 authMode = "login"
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -20608,6 +21320,7 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
     var deleteConfirmationInput by remember { mutableStateOf("") }
     
     var showSecuritySettingsDialog by remember { mutableStateOf(false) }
+    var showBackupRecoveryDialog by remember { mutableStateOf(false) }
     var showSettingsDriveOffConfirm by remember { mutableStateOf(false) }
     var revealSettingsEmails by remember { mutableStateOf(false) }
 
@@ -20706,6 +21419,20 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
                         Icon(Icons.Rounded.Lock, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(if (isLockEnabledSetting) "Manage PIN & Fingerprint Lock" else "Configure App PIN & Fingerprint Lock")
+                    }
+
+                    if (viewModel.syncManager.isUserLoggedIn() && userEmail.isNotBlank() && !userEmail.endsWith(".local", ignoreCase = true)) {
+                        OutlinedButton(
+                            onClick = { showBackupRecoveryDialog = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_backup_recovery_btn"),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Rounded.HelpOutline, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Backup Account Recovery (Question / Google)")
+                        }
                     }
                 }
             }
@@ -21221,6 +21948,144 @@ fun SettingsScreen(viewModel: LedgerViewModel) {
         AppLockSettingsDialog(
             viewModel = viewModel,
             onDismiss = { showSecuritySettingsDialog = false }
+        )
+    }
+
+    if (showBackupRecoveryDialog) {
+        val recoveryScope = rememberCoroutineScope()
+        val settingsClipboard = LocalClipboardManager.current
+        val currentRecovery = remember(showBackupRecoveryDialog) { viewModel.getCurrentUserRecoveryOptions() }
+        var secQuestion by remember(showBackupRecoveryDialog) {
+            mutableStateOf(currentRecovery.first.ifBlank { "What was your first business name?" })
+        }
+        var secAnswer by remember(showBackupRecoveryDialog) { mutableStateOf("") }
+        var backupGoogleEmail by remember(showBackupRecoveryDialog) { mutableStateOf(currentRecovery.third) }
+        var isSavingRecovery by remember { mutableStateOf(false) }
+        var generatedBackupCode by remember(showBackupRecoveryDialog) { mutableStateOf("") }
+        var isGeneratingBackupCode by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { showBackupRecoveryDialog = false },
+            title = { Text("Backup Account Recovery", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Set a backup Security Question, Google email, or generate a 6-digit recovery code so you can reset your password anytime without waiting for reset emails.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = secQuestion,
+                        onValueChange = { secQuestion = it },
+                        label = { Text("Security Question") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = secAnswer,
+                        onValueChange = { secAnswer = it },
+                        label = {
+                            Text(if (currentRecovery.second) "New Security Answer (leave blank to keep)" else "Security Answer *")
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = backupGoogleEmail,
+                        onValueChange = { backupGoogleEmail = it },
+                        label = { Text("Backup Google Email (Optional)") },
+                        placeholder = { Text("e.g. yourname@gmail.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Divider()
+                    OutlinedButton(
+                        enabled = !isGeneratingBackupCode,
+                        onClick = {
+                            val target = viewModel.syncManager.getEmail().trim()
+                            isGeneratingBackupCode = true
+                            recoveryScope.launch {
+                                val (ok, res) = viewModel.generateOneTimeRecoveryCode(target)
+                                isGeneratingBackupCode = false
+                                if (ok) {
+                                    generatedBackupCode = res
+                                } else {
+                                    Toast.makeText(context, res, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isGeneratingBackupCode) "Generating..." else "Generate 6-Digit Backup Code (30 min)")
+                    }
+                    if (generatedBackupCode.isNotBlank()) {
+                        Surface(
+                            color = Color(0xFFF0FDF4),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text("6-Digit Code (30 min)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF166534))
+                                    Text(
+                                        generatedBackupCode,
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFamily = FontFamily.Monospace,
+                                            letterSpacing = 3.sp
+                                        ),
+                                        color = GreenIn
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        settingsClipboard.setText(AnnotatedString(generatedBackupCode))
+                                        Toast.makeText(context, "Recovery code copied!", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy Code", tint = GreenIn)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isSavingRecovery,
+                    onClick = {
+                        isSavingRecovery = true
+                        recoveryScope.launch {
+                            val (ok, msg) = viewModel.saveUserRecoveryOptions(
+                                securityQuestion = secQuestion,
+                                securityAnswer = secAnswer,
+                                recoveryGoogleEmail = backupGoogleEmail
+                            )
+                            isSavingRecovery = false
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            if (ok) showBackupRecoveryDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
+                ) {
+                    Text(if (isSavingRecovery) "Saving..." else "Save Options")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBackupRecoveryDialog = false }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 
@@ -24182,14 +25047,21 @@ fun SuperAdminConsoleScreen(
     val clipboardManager = LocalClipboardManager.current
     val isSuperAdmin by viewModel.isSuperAdmin.collectAsStateWithLifecycle()
     val globalAccounts by viewModel.globalAccounts.collectAsStateWithLifecycle()
+    val registryStatus by viewModel.cloudRegistryStatus.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshingAccounts.collectAsStateWithLifecycle()
 
+    val adminScope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf("ALL") } // ALL, SYNCED, PENDING, ADMIN
 
     var showAddUserDialog by remember { mutableStateOf(false) }
     var showChangeMasterPassDialog by remember { mutableStateOf(false) }
     var accountToEdit by remember { mutableStateOf<com.example.data.RegisteredAccount?>(null) }
     var accountToDelete by remember { mutableStateOf<com.example.data.RegisteredAccount?>(null) }
+    var recoveryCodeTargetAcc by remember { mutableStateOf<com.example.data.RegisteredAccount?>(null) }
+    var generatedAdminCode by remember { mutableStateOf("") }
+    var isGeneratingAdminCode by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSuperAdmin) {
         if (!isSuperAdmin) {
@@ -24199,68 +25071,134 @@ fun SuperAdminConsoleScreen(
         }
     }
 
-    val filteredAccounts = remember(globalAccounts, searchQuery) {
+    fun isAdminAcc(acc: com.example.data.RegisteredAccount): Boolean {
+        val e = acc.email.trim().lowercase()
+        val u = acc.username.trim().lowercase()
+        return e == "admin@cashbook.com" || u == "admin" || u == "superadmin"
+    }
+
+    fun isSyncedAcc(acc: com.example.data.RegisteredAccount): Boolean {
+        val e = acc.email.trim().lowercase()
+        val u = acc.username.trim().lowercase()
+        val keys = registryStatus.cloudSyncedKeys
+        return (e.isNotBlank() && e in keys) || (u.isNotBlank() && u in keys)
+    }
+
+    val adminCount = remember(globalAccounts) { globalAccounts.count { isAdminAcc(it) } }
+    val regularAccounts = remember(globalAccounts) { globalAccounts.filterNot { isAdminAcc(it) } }
+    val syncedRegularCount = remember(regularAccounts, registryStatus) {
+        regularAccounts.count { isSyncedAcc(it) }
+    }
+    val pendingRegularCount = remember(regularAccounts, syncedRegularCount) {
+        (regularAccounts.size - syncedRegularCount).coerceAtLeast(0)
+    }
+
+    val filteredAccounts = remember(globalAccounts, searchQuery, selectedFilter, registryStatus) {
+        val byFilter = when (selectedFilter) {
+            "SYNCED" -> globalAccounts.filter { !isAdminAcc(it) && isSyncedAcc(it) }
+            "PENDING" -> globalAccounts.filter { !isAdminAcc(it) && !isSyncedAcc(it) }
+            "ADMIN" -> globalAccounts.filter { isAdminAcc(it) }
+            else -> globalAccounts
+        }
+        val ordered = byFilter.sortedWith(
+            compareBy<com.example.data.RegisteredAccount> { isAdminAcc(it) }
+                .thenBy { it.name.ifBlank { it.email }.lowercase() }
+        )
         if (searchQuery.isBlank()) {
-            globalAccounts
+            ordered
         } else {
             val query = searchQuery.trim().lowercase()
-            globalAccounts.filter { acc ->
+            ordered.filter { acc ->
                 acc.name.lowercase().contains(query) ||
-                acc.email.lowercase().contains(query) ||
-                acc.username.lowercase().contains(query)
+                    acc.email.lowercase().contains(query) ||
+                    acc.username.lowercase().contains(query)
             }
         }
     }
 
+    val isCloudLive = isOnline && registryStatus.cloudFetchSucceeded
+    val lastSyncLabel = remember(registryStatus.lastSyncedAtMillis) {
+        if (registryStatus.lastSyncedAtMillis > 0L) {
+            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(registryStatus.lastSyncedAtMillis))
+        } else {
+            ""
+        }
+    }
+
     Scaffold(
+        containerColor = Color(0xFFF8FAFC),
         topBar = {
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = { onSwitchToBusinessView?.invoke() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Cashbooks")
                     }
                 },
                 title = {
                     Column {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Icon(
-                                Icons.Default.SupervisorAccount,
+                                Icons.Rounded.AdminPanelSettings,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                                tint = GreenIn,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Text("Super Admin Console", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Super Admin",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text("Cloud Account Management", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "${regularAccounts.size} Users • ${if (isCloudLive) "Live Cloud" else if (!isOnline) "Offline Cache" else "Sync Needed"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isCloudLive) GreenIn else Color(0xFFB45309),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 },
                 actions = {
-                    onSwitchToBusinessView?.let { onSwitch ->
-                        OutlinedButton(
-                            onClick = onSwitch,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Rounded.Store, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Cashbooks")
+                    IconButton(
+                        onClick = {
+                            viewModel.refreshCloudAccounts { fetched ->
+                                val st = viewModel.cloudRegistryStatus.value
+                                val msg = if (st.cloudFetchSucceeded) {
+                                    "Synced ${fetched.size} accounts from Cloud!"
+                                } else {
+                                    st.errorMessage.ifBlank { "Offline — showing cached accounts." }
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        enabled = !isRefreshing
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GreenIn)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Cloud Accounts")
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
                     }
-                    Button(
+                    IconButton(
                         onClick = {
                             viewModel.logoutSuperAdmin()
-                            Toast.makeText(context, "Super Admin logged out.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Super Admin signed out.", Toast.LENGTH_SHORT).show()
                             onSwitchToBusinessView?.invoke()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
-                        shape = RoundedCornerShape(10.dp)
+                        }
                     ) {
-                        Icon(Icons.Default.ExitToApp, contentDescription = "Sign Out", modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sign Out", fontWeight = FontWeight.Bold)
+                        Icon(
+                            Icons.Default.Logout,
+                            contentDescription = "Sign Out Super Admin",
+                            tint = MaterialTheme.colorScheme.error
+                        )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.White)
             )
         }
     ) { paddingValues ->
@@ -24268,15 +25206,16 @@ fun SuperAdminConsoleScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Stats & Control Header Card
+            // Hero Overview & Accurate Cloud Status Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                border = BorderStroke(1.dp, if (isCloudLive) GreenIn.copy(alpha = 0.25f) else Color(0xFFFCD34D))
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -24287,77 +25226,170 @@ fun SuperAdminConsoleScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text(
-                                "${globalAccounts.size} Registered Cloud Users",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                        Surface(
+                            color = when {
+                                isCloudLive -> Color(0xFFF0FDF4)
+                                !isOnline -> Color(0xFFFEF3C7)
+                                else -> Color(0xFFFEF2F2)
+                            },
+                            shape = CircleShape,
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    isCloudLive -> Color(0xFFBBF7D0)
+                                    !isOnline -> Color(0xFFFDE68A)
+                                    else -> Color(0xFFFECACA)
+                                }
                             )
-                            Text(
-                                "Direct access to Cloud User Registry",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isCloudLive) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                    contentDescription = null,
+                                    tint = when {
+                                        isCloudLive -> GreenIn
+                                        !isOnline -> Color(0xFFD97706)
+                                        else -> Color(0xFFDC2626)
+                                    },
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        isCloudLive -> "Cloud Synced"
+                                        !isOnline -> "Offline Cache"
+                                        else -> registryStatus.errorMessage.ifBlank { "Sync Needed" }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = when {
+                                        isCloudLive -> Color(0xFF166534)
+                                        !isOnline -> Color(0xFF92400E)
+                                        else -> Color(0xFF991B1B)
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
-                        Surface(
-                            color = GreenIn,
-                            shape = CircleShape
-                        ) {
+                        if (lastSyncLabel.isNotBlank()) {
                             Text(
-                                "● Cloud Connected",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                text = "Updated $lastSyncLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF64748B)
                             )
                         }
                     }
 
+                    // 3-Column Accurate KPI Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = Color(0xFFF0FDF4),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    "$syncedRegularCount",
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = GreenIn
+                                )
+                                Text(
+                                    "Cloud Synced",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF166534),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Surface(
+                            color = if (pendingRegularCount > 0) Color(0xFFFEF3C7) else Color(0xFFF8FAFC),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    "$pendingRegularCount",
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = if (pendingRegularCount > 0) Color(0xFFD97706) else Color(0xFF475569)
+                                )
+                                Text(
+                                    "Pending Sync",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (pendingRegularCount > 0) Color(0xFF92400E) else Color(0xFF64748B),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Surface(
+                            color = Color(0xFFF1F5F9),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    "$adminCount",
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = Color(0xFF0F172A)
+                                )
+                                Text(
+                                    "Admins",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF475569),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // 2 Primary Actions
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = { showAddUserDialog = true },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
                         ) {
                             Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Cloud User", fontWeight = FontWeight.Bold)
+                            Text("Add User", fontWeight = FontWeight.Bold, maxLines = 1)
                         }
 
                         OutlinedButton(
-                            onClick = {
-                                viewModel.refreshCloudAccounts {
-                                    Toast.makeText(context, "Fetched ${it.size} cloud users!", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            enabled = !isRefreshing,
+                            onClick = { showChangeMasterPassDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("change_master_password_button"),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            if (isRefreshing) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Refresh")
-                            }
+                            Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color(0xFF0F172A))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Master Pass", fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = { showChangeMasterPassDialog = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("change_master_password_button"),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Change Super Admin Master Password", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -24367,7 +25399,7 @@ fun SuperAdminConsoleScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = { Text("Search name, email, username...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF64748B)) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
@@ -24377,14 +25409,37 @@ fun SuperAdminConsoleScreen(
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = Color.White,
+                    unfocusedContainerColor = Color.White,
+                    focusedBorderColor = GreenIn
+                )
             )
 
-            Text(
-                "Showing ${filteredAccounts.size} of ${globalAccounts.size} cloud accounts",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            // Filter Chips
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val filters = listOf(
+                    "ALL" to "All (${globalAccounts.size})",
+                    "SYNCED" to "Cloud ($syncedRegularCount)",
+                    "PENDING" to "Pending ($pendingRegularCount)",
+                    "ADMIN" to "Admins ($adminCount)"
+                )
+                items(filters) { (key, label) ->
+                    FilterChip(
+                        selected = selectedFilter == key,
+                        onClick = { selectedFilter = key },
+                        label = { Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = GreenIn.copy(alpha = 0.14f),
+                            selectedLabelColor = Color(0xFF166534)
+                        )
+                    )
+                }
+            }
 
             // Users List
             if (filteredAccounts.isEmpty()) {
@@ -24395,8 +25450,8 @@ fun SuperAdminConsoleScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.PersonOff, contentDescription = null, modifier = Modifier.size(48.dp), tint = Color.Gray)
-                        Text("No matching cloud users found.", color = Color.Gray, style = MaterialTheme.typography.bodyMedium)
+                        Icon(Icons.Default.PersonOff, contentDescription = null, modifier = Modifier.size(48.dp), tint = Color(0xFF94A3B8))
+                        Text("No matching accounts found.", color = Color(0xFF64748B), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             } else {
@@ -24407,140 +25462,215 @@ fun SuperAdminConsoleScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredAccounts, key = { it.email.ifBlank { it.username } }) { acc ->
+                        val isAdm = isAdminAcc(acc)
+                        val isSynced = isSyncedAcc(acc)
+                        var showMoreMenu by remember { mutableStateOf(false) }
+
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
                             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                             shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            border = BorderStroke(1.dp, if (isAdm) GreenIn.copy(alpha = 0.35f) else Color(0xFFE2E8F0))
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                // Clean Full-Width User Identity Row
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.weight(1f)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isAdm) Color(0xFF0F172A) else GreenIn,
+                                        modifier = Modifier.size(44.dp)
                                     ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(40.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = acc.name.take(1).uppercase().ifBlank { "U" },
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.Bold,
-                                                    style = MaterialTheme.typography.titleMedium
-                                                )
-                                            }
-                                        }
-
-                                        Column {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(
-                                                    text = acc.name.ifBlank { "Cloud Account" },
-                                                    fontWeight = FontWeight.Bold,
-                                                    style = MaterialTheme.typography.bodyLarge
-                                                )
-                                                if (acc.email.contains("admin", true) || acc.username.contains("admin", true)) {
-                                                    Surface(
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        shape = RoundedCornerShape(4.dp)
-                                                    ) {
-                                                        Text(
-                                                            "SUPER ADMIN",
-                                                            fontSize = 9.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            color = Color.White,
-                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                        Box(contentAlignment = Alignment.Center) {
                                             Text(
-                                                text = acc.email.ifBlank { "@${acc.username}" },
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                text = acc.name.ifBlank { acc.email }.take(1).uppercase().ifBlank { "U" },
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.titleMedium
                                             )
-                                            if (acc.username.isNotBlank() && acc.email.isNotBlank()) {
-                                                Text(
-                                                    text = "@${acc.username}",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
                                         }
                                     }
 
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        IconButton(
-                                            onClick = {
-                                                if (viewModel.switchUserAsSuperAdmin(acc)) {
-                                                    Toast.makeText(context, "Switched to account: ${acc.name.ifBlank { acc.email }}", Toast.LENGTH_SHORT).show()
-                                                    onSwitchToBusinessView?.invoke()
-                                                } else {
-                                                    Toast.makeText(context, "Unable to switch account.", Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
-                                            modifier = Modifier.size(36.dp)
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Icon(Icons.Default.Login, contentDescription = "Log In as User", modifier = Modifier.size(18.dp), tint = GreenIn)
+                                            Text(
+                                                text = acc.name.ifBlank { acc.username.ifBlank { "Account" } },
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = Color(0xFF0F172A),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Surface(
+                                                color = when {
+                                                    isAdm -> Color(0xFF0F172A)
+                                                    isSynced -> Color(0xFFF0FDF4)
+                                                    else -> Color(0xFFFEF3C7)
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                                border = if (isAdm) null else BorderStroke(
+                                                    1.dp,
+                                                    if (isSynced) Color(0xFFBBF7D0) else Color(0xFFFDE68A)
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        isAdm -> "ADMIN"
+                                                        isSynced -> "CLOUD"
+                                                        else -> "PENDING"
+                                                    },
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = when {
+                                                        isAdm -> Color.White
+                                                        isSynced -> Color(0xFF166534)
+                                                        else -> Color(0xFF92400E)
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
                                         }
-
-                                        IconButton(
-                                            onClick = { accountToEdit = acc },
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Edit User", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                                        }
-
-                                        IconButton(
-                                            onClick = { accountToDelete = acc },
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete User", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                                        }
-
-                                        IconButton(
-                                            onClick = {
-                                                clipboardManager.setText(AnnotatedString(acc.email.ifBlank { acc.username }))
-                                                Toast.makeText(context, "Copied!", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy Email", modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = acc.email.ifBlank { "@${acc.username}" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Color(0xFF475569),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (acc.username.isNotBlank() && acc.email.isNotBlank()) {
+                                            Text(
+                                                text = "@${acc.username}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = GreenIn,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                 }
 
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                // Clean Labeled Action Bar
+                                HorizontalDivider(color = Color(0xFFF1F5F9))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                    FilledTonalButton(
+                                        onClick = {
+                                            if (viewModel.switchUserAsSuperAdmin(acc)) {
+                                                Toast.makeText(context, "Opened ${acc.name.ifBlank { acc.email }}", Toast.LENGTH_SHORT).show()
+                                                onSwitchToBusinessView?.invoke()
+                                            } else {
+                                                Toast.makeText(context, "Unable to switch account.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = GreenIn.copy(alpha = 0.12f),
+                                            contentColor = Color(0xFF166534)
+                                        )
                                     ) {
-                                        Text(
-                                            text = "Credential Status: Protected (Salted Hash)",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                        Text(
-                                            text = "Cloud Synced",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                        Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Open", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+
+                                    if (!isAdm) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                recoveryCodeTargetAcc = acc
+                                                generatedAdminCode = ""
+                                                isGeneratingAdminCode = true
+                                                adminScope.launch {
+                                                    val targetId = acc.email.ifBlank { acc.username }
+                                                    val (ok, res) = viewModel.generateOneTimeRecoveryCode(targetId)
+                                                    isGeneratingAdminCode = false
+                                                    if (ok) {
+                                                        generatedAdminCode = res
+                                                    } else {
+                                                        Toast.makeText(context, res, Toast.LENGTH_LONG).show()
+                                                        recoveryCodeTargetAcc = null
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFD97706))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Code", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { accountToEdit = acc },
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Edit", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { showChangeMasterPassDialog = true },
+                                            modifier = Modifier.weight(1f),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Password", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        }
+                                    }
+
+                                    Box {
+                                        IconButton(onClick = { showMoreMenu = true }) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = "More Actions", tint = Color(0xFF475569))
+                                        }
+                                        DropdownMenu(
+                                            expanded = showMoreMenu,
+                                            onDismissRequest = { showMoreMenu = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Copy Email / Username") },
+                                                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                                                onClick = {
+                                                    showMoreMenu = false
+                                                    clipboardManager.setText(AnnotatedString(acc.email.ifBlank { acc.username }))
+                                                    Toast.makeText(context, "Copied!", Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                            if (!isAdm) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Delete User", color = MaterialTheme.colorScheme.error) },
+                                                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                                    onClick = {
+                                                        showMoreMenu = false
+                                                        accountToDelete = acc
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -24557,9 +25687,10 @@ fun SuperAdminConsoleScreen(
         var newEmail by remember { mutableStateOf("") }
         var newUsername by remember { mutableStateOf("") }
         var newPass by remember { mutableStateOf("") }
+        var isSavingNewUser by remember { mutableStateOf(false) }
 
         AlertDialog(
-            onDismissRequest = { showAddUserDialog = false },
+            onDismissRequest = { if (!isSavingNewUser) showAddUserDialog = false },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.PersonAdd, contentDescription = null, tint = GreenIn)
@@ -24585,7 +25716,7 @@ fun SuperAdminConsoleScreen(
                     OutlinedTextField(
                         value = newUsername,
                         onValueChange = { newUsername = it },
-                        label = { Text("Username") },
+                        label = { Text("Username (optional)") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
@@ -24601,29 +25732,30 @@ fun SuperAdminConsoleScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = !isSavingNewUser,
                     onClick = {
                         if (newEmail.isBlank() && newUsername.isBlank()) {
                             Toast.makeText(context, "Email or Username required!", Toast.LENGTH_SHORT).show()
                         } else if (newPass.trim().length < 6) {
                             Toast.makeText(context, "Password must be at least 6 characters!", Toast.LENGTH_SHORT).show()
                         } else {
-                            viewModel.addUserCloud(newName, newEmail, newUsername, newPass) { success ->
+                            isSavingNewUser = true
+                            viewModel.addUserCloud(newName, newEmail, newUsername, newPass) { success, msg ->
+                                isSavingNewUser = false
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 if (success) {
-                                    Toast.makeText(context, "User added to Cloud DB successfully!", Toast.LENGTH_SHORT).show()
                                     showAddUserDialog = false
-                                } else {
-                                    Toast.makeText(context, "Failed to add user to Cloud DB", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
                 ) {
-                    Text("Add User")
+                    Text(if (isSavingNewUser) "Adding..." else "Add User")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddUserDialog = false }) {
+                TextButton(enabled = !isSavingNewUser, onClick = { showAddUserDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -24632,16 +25764,17 @@ fun SuperAdminConsoleScreen(
 
     // Edit Cloud User Sub-Dialog
     accountToEdit?.let { acc ->
-        var editName by remember { mutableStateOf(acc.name) }
-        var editEmail by remember { mutableStateOf(acc.email) }
-        var editUsername by remember { mutableStateOf(acc.username) }
-        var editPass by remember { mutableStateOf("") }
+        var editName by remember(acc) { mutableStateOf(acc.name) }
+        var editEmail by remember(acc) { mutableStateOf(acc.email) }
+        var editUsername by remember(acc) { mutableStateOf(acc.username) }
+        var editPass by remember(acc) { mutableStateOf("") }
+        var isUpdatingUser by remember(acc) { mutableStateOf(false) }
 
         AlertDialog(
-            onDismissRequest = { accountToEdit = null },
+            onDismissRequest = { if (!isUpdatingUser) accountToEdit = null },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Default.Edit, contentDescription = null, tint = GreenIn)
                     Text("Edit User Details")
                 }
             },
@@ -24681,26 +25814,35 @@ fun SuperAdminConsoleScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = !isUpdatingUser,
                     onClick = {
                         if (editPass.isNotBlank() && editPass.trim().length < 6) {
                             Toast.makeText(context, "New password must be at least 6 characters", Toast.LENGTH_SHORT).show()
                         } else {
-                            viewModel.updateUserCloud(acc.email, editName, editEmail, editUsername, editPass) { success ->
+                            isUpdatingUser = true
+                            viewModel.updateUserCloud(
+                                oldEmail = acc.email,
+                                oldUsername = acc.username,
+                                newName = editName,
+                                newEmail = editEmail,
+                                newUsername = editUsername,
+                                newPass = editPass
+                            ) { success, msg ->
+                                isUpdatingUser = false
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 if (success) {
-                                    Toast.makeText(context, "User updated in Cloud DB!", Toast.LENGTH_SHORT).show()
                                     accountToEdit = null
-                                } else {
-                                    Toast.makeText(context, "Failed to update user in Cloud DB", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
-                    }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = GreenIn)
                 ) {
-                    Text("Save Changes")
+                    Text(if (isUpdatingUser) "Saving..." else "Save Changes")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { accountToEdit = null }) {
+                TextButton(enabled = !isUpdatingUser, onClick = { accountToEdit = null }) {
                     Text("Cancel")
                 }
             }
@@ -24709,8 +25851,9 @@ fun SuperAdminConsoleScreen(
 
     // Delete Cloud User Confirmation Dialog
     accountToDelete?.let { acc ->
+        var isDeletingUser by remember(acc) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { accountToDelete = null },
+            onDismissRequest = { if (!isDeletingUser) accountToDelete = null },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
@@ -24718,27 +25861,28 @@ fun SuperAdminConsoleScreen(
                 }
             },
             text = {
-                Text("Are you sure you want to delete user '${acc.email.ifBlank { acc.username }}' from Cloud DB? This action cannot be undone.")
+                Text("Are you sure you want to delete '${acc.email.ifBlank { acc.username }}' from Cloud DB and this device? This action cannot be undone.")
             },
             confirmButton = {
                 Button(
+                    enabled = !isDeletingUser,
                     onClick = {
-                        viewModel.deleteUserCloud(acc.email.ifBlank { acc.username }) { success ->
+                        isDeletingUser = true
+                        viewModel.deleteUserCloud(acc.email.ifBlank { acc.username }, acc.username) { success, msg ->
+                            isDeletingUser = false
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             if (success) {
-                                Toast.makeText(context, "User deleted from Cloud DB!", Toast.LENGTH_SHORT).show()
                                 accountToDelete = null
-                            } else {
-                                Toast.makeText(context, "Failed to delete user", Toast.LENGTH_SHORT).show()
                             }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Delete User")
+                    Text(if (isDeletingUser) "Deleting..." else "Delete User")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { accountToDelete = null }) {
+                TextButton(enabled = !isDeletingUser, onClick = { accountToDelete = null }) {
                     Text("Cancel")
                 }
             }
@@ -24847,6 +25991,120 @@ fun SuperAdminConsoleScreen(
             dismissButton = {
                 TextButton(onClick = { showChangeMasterPassDialog = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    recoveryCodeTargetAcc?.let { targetAcc ->
+        val displayUser = targetAcc.email.ifBlank { targetAcc.username }
+        AlertDialog(
+            onDismissRequest = {
+                recoveryCodeTargetAcc = null
+                generatedAdminCode = ""
+            },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.VpnKey, contentDescription = null, tint = Color(0xFFD97706))
+                    Text("One-Time Recovery Code")
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Account: $displayUser",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (isGeneratingAdminCode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = GreenIn)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Generating & syncing code to Cloud...")
+                        }
+                    } else if (generatedAdminCode.isNotBlank()) {
+                        Surface(
+                            color = Color(0xFFF0FDF4),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, GreenIn.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("Valid for 30 minutes (Single Use)", style = MaterialTheme.typography.labelSmall, color = Color(0xFF166534))
+                                Text(
+                                    generatedAdminCode,
+                                    style = MaterialTheme.typography.headlineLarge.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 5.sp
+                                    ),
+                                    color = GreenIn
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Share this 6-digit code with the user for free via WhatsApp or copy it. They can enter it under Forgot Password → Use Other Recovery Methods → Enter 6-Digit Recovery Code.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(generatedAdminCode))
+                                    Toast.makeText(context, "Code copied: $generatedAdminCode", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Code")
+                            }
+                            Button(
+                                onClick = {
+                                    val msgText = "Your CashBook Pro password recovery code for $displayUser is: $generatedAdminCode (valid for 30 minutes). Open Sign In → Forgot Password → Use Other Recovery Methods → Enter 6-Digit Recovery Code."
+                                    try {
+                                        val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/?text=${Uri.encode(msgText)}"))
+                                        context.startActivity(waIntent)
+                                    } catch (e: Exception) {
+                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, msgText)
+                                        }
+                                        context.startActivity(Intent.createChooser(shareIntent, "Send Recovery Code"))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = GreenIn),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("WhatsApp")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        recoveryCodeTargetAcc = null
+                        generatedAdminCode = ""
+                    }
+                ) {
+                    Text("Done")
                 }
             }
         )
